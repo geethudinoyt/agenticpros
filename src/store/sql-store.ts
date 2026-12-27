@@ -1,4 +1,5 @@
 import type {
+  AgentMessage,
   AgentSession,
   Decision,
   DecisionKind,
@@ -115,6 +116,22 @@ function mapSession(r: Row): AgentSession {
     startedAt: str(r.started_at),
     lastSeenAt: str(r.last_seen_at),
     endedAt: r.ended_at == null ? null : str(r.ended_at),
+  };
+}
+
+function mapAgentMessage(r: Row): AgentMessage {
+  return {
+    id: str(r.id),
+    workspaceId: str(r.workspace_id),
+    projectId: r.project_id == null ? null : str(r.project_id),
+    sessionId: r.session_id == null ? null : str(r.session_id),
+    body: str(r.body),
+    source: str(r.source),
+    status: str(r.status) as AgentMessage["status"],
+    ackNote: str(r.ack_note),
+    createdAt: str(r.created_at),
+    deliveredAt: r.delivered_at == null ? null : str(r.delivered_at),
+    doneAt: r.done_at == null ? null : str(r.done_at),
   };
 }
 
@@ -585,6 +602,63 @@ export class SqlStore {
     );
   }
 
+  /* ------------------------------ agent messages ---------------------------- */
+
+  async createMessage(m: AgentMessage): Promise<AgentMessage> {
+    await this.driver.run(
+      `INSERT INTO agent_messages (id, workspace_id, project_id, session_id, body, source, status, ack_note, created_at, delivered_at, done_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [m.id, m.workspaceId, m.projectId, m.sessionId, m.body, m.source, m.status, m.ackNote, m.createdAt, m.deliveredAt, m.doneAt],
+    );
+    return m;
+  }
+
+  async getMessage(id: string): Promise<AgentMessage | null> {
+    const row = await this.driver.get<Row>(`SELECT * FROM agent_messages WHERE id = ?`, [id]);
+    return row ? mapAgentMessage(row) : null;
+  }
+
+  async listMessages(workspaceId: string, limit = 40): Promise<AgentMessage[]> {
+    const rows = await this.driver.all<Row>(
+      `SELECT * FROM agent_messages WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [workspaceId, limit],
+    );
+    return rows.map(mapAgentMessage);
+  }
+
+  /** Undone messages addressed to an agent: workspace-wide or matching project, plus optional session-specific ones. */
+  async inboxForAgent(
+    workspaceId: string,
+    opts: { projectId?: string | null; sessionId?: string | null; pendingOnly?: boolean } = {},
+  ): Promise<AgentMessage[]> {
+    const statusClause = opts.pendingOnly ? `status = 'pending'` : `status != 'done'`;
+    const rows = await this.driver.all<Row>(
+      `SELECT * FROM agent_messages
+       WHERE workspace_id = ? AND ${statusClause}
+         AND (project_id IS NULL OR project_id = ?)
+         AND (session_id IS NULL OR session_id = ?)
+       ORDER BY created_at ASC, rowid ASC`,
+      [workspaceId, opts.projectId ?? "", opts.sessionId ?? ""],
+    );
+    return rows.map(mapAgentMessage);
+  }
+
+  async markMessagesDelivered(ids: string[], at: string): Promise<void> {
+    for (const id of ids) {
+      await this.driver.run(
+        `UPDATE agent_messages SET status = 'delivered', delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND status = 'pending'`,
+        [at, id],
+      );
+    }
+  }
+
+  async ackMessage(id: string, note: string, at: string): Promise<void> {
+    await this.driver.run(
+      `UPDATE agent_messages SET status = 'done', ack_note = ?, done_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?`,
+      [note, at, at, id],
+    );
+  }
+
   /** Cheap fingerprint of everything the dashboard shows, for SSE refreshes. */
   async workspaceRevision(workspaceId: string): Promise<string> {
     const row = await this.driver.get<Record<string, unknown>>(
@@ -596,8 +670,12 @@ export class SqlStore {
         COALESCE((SELECT MAX(t.updated_at || '|' || t.status) FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.workspace_id = ?), '') AS task_max,
         (SELECT COUNT(*) FROM decisions d JOIN projects p ON p.id = d.project_id WHERE p.workspace_id = ?) AS decision_count,
         COALESCE((SELECT MAX(d.status || '|' || COALESCE(d.resolved_at, '')) FROM decisions d JOIN projects p ON p.id = d.project_id WHERE p.workspace_id = ?), '') AS decision_max,
-        (SELECT COUNT(*) FROM projects p WHERE p.workspace_id = ?) AS project_count`,
+        (SELECT COUNT(*) FROM projects p WHERE p.workspace_id = ?) AS project_count,
+        (SELECT COUNT(*) FROM agent_messages m WHERE m.workspace_id = ?) AS message_count,
+        COALESCE((SELECT MAX(m.status || '|' || COALESCE(m.done_at, '') || '|' || m.ack_note) FROM agent_messages m WHERE m.workspace_id = ?), '') AS message_max`,
       [
+        workspaceId,
+        workspaceId,
         workspaceId,
         workspaceId,
         workspaceId,
@@ -618,6 +696,8 @@ export class SqlStore {
       row.decision_count,
       row.decision_max,
       row.project_count,
+      row.message_count,
+      row.message_max,
     ].join(":");
   }
 

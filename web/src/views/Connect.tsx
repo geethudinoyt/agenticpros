@@ -324,7 +324,7 @@ export function ConnectView({
             <div className="card-head card-head-tight">
               <div>
                 <h2 className="card-title">MCP tools exposed</h2>
-                <p className="card-sub">20 tools — the same for every harness.</p>
+                <p className="card-sub">23 tools — the same for every harness.</p>
               </div>
             </div>
             <div className="tool-grid">
@@ -344,6 +344,9 @@ export function ConnectView({
                 ["request_permission", "Ask the user"],
                 ["check_decision", "Read the answer"],
                 ["wait_for_decision", "Wait for the user's answer"],
+                ["get_inbox", "Read prompts sent from dashboard or phone"],
+                ["wait_for_inbox", "Long-poll for the next user prompt"],
+                ["ack_message", "Confirm a prompt was handled"],
                 ["register_session", "Announce an agent session"],
                 ["heartbeat_session", "Keep session live + status"],
                 ["report_rate_limit", "Pause notice + reset time"],

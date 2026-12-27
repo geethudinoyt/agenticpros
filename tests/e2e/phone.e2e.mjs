@@ -209,6 +209,71 @@ try {
     { timeout: 10000 },
   );
 
+  // 4b · remote prompt from the phone → agent inbox → ack → phone updates fast (SSE)
+  await phone.locator("#promptText").fill("E2E phone prompt: add the changelog entry");
+  await phone.locator("#promptSend").click();
+  await phone.waitForFunction(() => document.querySelector("#promptList")?.textContent?.includes("E2E phone prompt"), null, { timeout: 6000 });
+  const promptListPending = (await phone.locator("#promptList").innerText()).replace(/\s+/g, " ").trim();
+  if (!/waiting for agent/i.test(promptListPending)) fail(`phone prompt status not pending: ${promptListPending.slice(0, 160)}`);
+  const inbox = await tool("wait_for_inbox", { project: slug, timeoutSeconds: 8 });
+  if (inbox.count !== 1 || inbox.messages[0].body !== "E2E phone prompt: add the changelog entry") {
+    fail(`phone prompt not in agent inbox: ${JSON.stringify(inbox)}`);
+  }
+  const ackStart = Date.now();
+  await tool("ack_message", { messageId: inbox.messages[0].id, note: "changelog updated" });
+  await phone.waitForFunction(() => document.querySelector("#promptList")?.textContent?.includes("changelog updated"), null, { timeout: 6000 });
+  const ackLatencyMs = Date.now() - ackStart;
+  const phonePrompt = {
+    sent: true,
+    pendingStatusShown: true,
+    inboxCount: inbox.count,
+    ackLatencyMs,
+    ackShownOnPhone: true,
+    ackText: (await phone.locator("#promptList").innerText()).replace(/\s+/g, " ").trim().slice(0, 160),
+  };
+
+  // 4c · secure context (localhost) system notifications: permission remembered + activation notification
+  const nCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await nCtx.grantPermissions(["notifications"], { origin: base });
+  await nCtx.addInitScript(() => {
+    window.__shown = [];
+    try {
+      const orig = ServiceWorkerRegistration.prototype.showNotification;
+      ServiceWorkerRegistration.prototype.showNotification = function (title, opts) {
+        try { window.__shown.push(String(title)); } catch (e) {}
+        return orig.call(this, title, opts);
+      };
+    } catch (e) {}
+  });
+  const nPage = await nCtx.newPage();
+  nPage.on("pageerror", (e) => errors.push(`notify: ${e}`));
+  const pair2 = await fetch(`${base}/api/phone/pair`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: "{}",
+  }).then((r) => r.json());
+  await nPage.goto(`${base}/phone?code=${pair2.code}`, { waitUntil: "domcontentloaded" });
+  await nPage.waitForSelector("#main:not(.hidden)", { timeout: 10000 });
+  await nPage.waitForFunction(() => document.querySelector("#content .proj-row"), null, { timeout: 10000 });
+  const notifStateBefore = (await nPage.locator("#notifState").innerText()).trim();
+  const sysBtnVisibleWhenGranted = await nPage.locator("#sysNotifBtn").evaluate((el) => !el.classList.contains("hidden"));
+  const swReady = await nPage.evaluate(async () => {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      return Boolean(reg && reg.showNotification);
+    } catch {
+      return false;
+    }
+  });
+  await nPage.locator("#alertBtn").click();
+  await nPage.waitForFunction(() => document.querySelector("#notifState")?.textContent?.includes("System notifications: on"), null, { timeout: 5000 });
+  await nPage.waitForFunction(() => (window.__shown || []).some((t) => t.toLowerCase().includes("system notifications are activated")), null, { timeout: 6000 });
+  const shownNotifications = await nPage.evaluate(() => window.__shown || []);
+  const notifStateAfter = (await nPage.locator("#notifState").innerText()).trim();
+  await nCtx.close();
+  const phoneNotify = { notifStateBefore, sysBtnVisibleWhenGranted, swReady, shownNotifications, notifStateAfter };
+  if (!swReady || sysBtnVisibleWhenGranted) fail(`secure notification flow broken: ${JSON.stringify(phoneNotify)}`);
+
   // 5 · complete the only task → project 100% → phone alert
   await tool("start_task", { project: slug, taskId });
   await tool("complete_task", { project: slug, taskId, summary: "Done in e2e", evidence: [{ type: "note", ref: "e2e" }] });
@@ -226,6 +291,8 @@ try {
         lanUrl,
         localSessionLoopback: localStatus,
         phoneKeepAlive,
+        phonePrompt,
+        phoneNotify,
         pwa,
         phone: { initial, finalOverall },
         approval: { waitedForUser: true, resolved: resolved.status, cardRemoved: true },

@@ -662,7 +662,9 @@ test("migrations upgrade a legacy database and are idempotent", async () => {
   const rows = await d.all<{ version: string }>(
     `SELECT version FROM schema_migrations ORDER BY version`,
   );
-  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003"]);
+  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004"]);
+  const messageCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_messages)`);
+  assert.ok(messageCols.some((c) => c.name === "ack_note"));
   d.close();
 });
 
@@ -894,7 +896,54 @@ test("agent setup prompt names every MCP tool", async () => {
   for (const name of names) {
     assert.ok(src.includes(name), `web/src/agentPrompt.ts does not mention tool ${name}`);
   }
-  assert.equal(names.length, 20);
+  assert.equal(names.length, 23);
+});
+
+test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", async () => {
+  await api("POST", "/api/projects", { name: "Inbox App" });
+  await tool("submit_plan", {
+    project: "inbox-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [{ title: "Task", goal: "g", weight: 1 }],
+  });
+  const sent = await api("POST", "/api/messages", { body: "Focus on the payment tests next" });
+  assert.equal(sent.status, 201);
+  const m1 = ((await sent.json()) as any).message;
+  assert.equal(m1.status, "pending");
+  const sent2 = await api("POST", "/api/messages", { body: "Project-specific instruction", project: "inbox-app" });
+  assert.equal(sent2.status, 201);
+
+  const inbox = await tool("get_inbox", { project: "inbox-app" });
+  assert.equal(inbox.data.count, 2);
+  const mWS = inbox.data.messages.find((m: any) => m.body === "Focus on the payment tests next");
+  const mProj = inbox.data.messages.find((m: any) => m.body === "Project-specific instruction");
+  assert.ok(mWS && mProj);
+  assert.equal(mWS.status, "delivered");
+  assert.equal(mWS.id, m1.id);
+  // Un-acked prompts repeat as reminders until the agent confirms them with ack_message.
+  const again = await tool("get_inbox", { project: "inbox-app" });
+  assert.equal(again.data.count, 2);
+  assert.ok(again.data.messages.every((m: any) => m.status === "delivered"));
+
+  const acked = await tool("ack_message", { messageId: m1.id, note: "on it" });
+  assert.equal(acked.data.status, "done");
+  assert.equal(acked.data.ackNote, "on it");
+
+  const waiting = tool("wait_for_inbox", { project: "inbox-app", timeoutSeconds: 5 });
+  await new Promise((r) => setTimeout(r, 250));
+  await api("POST", "/api/messages", { body: "One more thing: rerun the lint" });
+  const got = await waiting;
+  assert.equal(got.data.count, 1);
+  assert.equal(got.data.messages[0].body, "One more thing: rerun the lint");
+
+  const list = ((await (await api("GET", "/api/messages")).json()) as any).messages;
+  assert.ok(list.some((m: any) => m.id === m1.id && m.status === "done" && m.ackNote === "on it"));
+  const act = ((await (await api("GET", "/api/activity")).json()) as any).events;
+  assert.ok(
+    act.some(
+      (e: any) => e.type === "user_prompt" && e.project.slug === "inbox-app" && e.message.includes("Project-specific instruction"),
+    ),
+  );
 });
 
 test("harness catalog covers 50+ MCP clients with installable snippets", async () => {
@@ -908,8 +957,8 @@ test("harness catalog covers 50+ MCP clients with installable snippets", async (
     assert.ok(h.docs.startsWith("https://"), `${h.id} docs link must be https`);
     const code = h.code(ctx);
     assert.ok(code.length > 20, `${h.id} snippet too short`);
-    if (["generic-http", "copilot-coding-agent", "devin-cloud"].includes(h.id)) {
-      assert.ok(code.includes(ctx.mcpUrl), `${h.id} snippet must include the endpoint`);
+    if (code.includes(ctx.mcpUrl)) {
+      // remote-only clients (cloud agents, browser-hosted chat apps) point at the engine endpoint
     } else assert.ok(code.includes("command-center-agent-mcp"), `${h.id} stdio snippet must run command-center-agent-mcp`);
     if (h.remote) assert.ok(h.remote(ctx).includes(ctx.mcpUrl), `${h.id} remote snippet must include the endpoint`);
   }

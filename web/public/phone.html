@@ -89,6 +89,22 @@
   .foot { text-align:center; font-size: 10.5px; color: #5f6671; margin-top: 16px; line-height: 1.6; }
   .hidden { display: none !important; }
   .linkbtn { background:none; border:none; color:#6d747f; font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 3px; cursor:pointer; padding: 0; }
+  select.prompt-select, textarea.prompt-text { width:100%; background:#0d0f12; color:var(--text); border:1px solid #2a2d34; border-radius:10px; padding:9px 10px; font: inherit; font-size:13px; margin-bottom:8px; outline:none; }
+  select.prompt-select:focus, textarea.prompt-text:focus { border-color:#4b5572; }
+  textarea.prompt-text { min-height:72px; resize:vertical; line-height:1.5; }
+  .prompt-row { display:flex; gap:8px; align-items:center; }
+  .prompt-row .btn { flex:1; }
+  .card-note { font-size:11px; line-height:1.5; color:#8b919c; margin:6px 0 0; }
+  .msg-row { padding:8px 0; border-top:1px solid #1c1f25; font-size:12px; line-height:1.5; }
+  .msg-row:first-child { border-top:none; padding-top:2px; }
+  .msg-body { color:#dfe3e9; word-break:break-word; white-space:pre-wrap; }
+  .msg-meta { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:4px; font-size:10.5px; color:#7d848f; }
+  .msg-pill { display:inline-flex; align-items:center; gap:4px; padding:1px 6px; border-radius:99px; font-size:9.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; background:#1b1e24; color:#8b919c; }
+  .msg-pill.pending { color:#f0c27e; background:rgba(231,177,92,.12); }
+  .msg-pill.delivered { color:#b3c0ff; background:rgba(165,180,255,.14); }
+  .msg-pill.done { color:#7fdfb4; background:rgba(99,210,155,.14); }
+  .notif-state { font-size:11px; line-height:1.5; color:#8b919c; margin:-4px 0 12px; }
+  .section-title { font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); margin:0 0 8px; }
 </style>
 </head>
 <body>
@@ -121,8 +137,21 @@
       </div>
     </div>
     <button id="alertBtn" class="btn alert-btn">🔔 Enable alerts (sound + vibration)</button>
+    <button id="sysNotifBtn" class="btn alert-btn hidden" style="margin-top:-4px">🔔 Enable system notifications</button>
     <button id="testAlert" class="btn alert-btn hidden" style="margin-top:-4px">Send test alert</button>
+    <div id="notifState" class="notif-state hidden" role="status"></div>
     <audio id="keepAlive" loop playsinline preload="auto" style="display:none" aria-hidden="true"></audio>
+    <div class="card" id="promptCard">
+      <h2>Send a prompt to your agents</h2>
+      <select id="promptTarget" class="prompt-select" aria-label="Prompt target"></select>
+      <textarea id="promptText" class="prompt-text" placeholder="Tell your agents what to do next… e.g. “Finish the payment tests, then report evidence.”" aria-label="Prompt text"></textarea>
+      <div class="prompt-row">
+        <button id="promptSend" class="btn primary">Send prompt</button>
+        <button id="promptRefresh" class="btn" style="flex:0 0 auto;width:auto" title="Refresh" aria-label="Refresh">↻</button>
+      </div>
+      <div id="promptState" class="card-note" role="status"></div>
+      <div id="promptList" style="margin-top:8px"></div>
+    </div>
     <div id="alertsHere"></div>
     <div id="content"></div>
     <p class="foot">Private by design: data lives in the engine on your computer.<br/>Keep this tab open (or add it to your home screen) — alerts keep working while you use other apps. Closing the browser stops alerts on plain Wi-Fi HTTP.</p>
@@ -147,6 +176,10 @@
   var silentUrl = "";
   var swReg = null;
   var unread = 0;
+  var streamConnected = false;
+  var streamCtrl = null;
+  var streamRetry = null;
+  var knownMsgStatus = {};
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -245,23 +278,72 @@
     var el = $("keepAlive");
     try { if (el) { el.pause(); el.removeAttribute("src"); } } catch (e) {}
   }
-  function requestSystemPermission() {
-    if (!("Notification" in window) || Notification.permission !== "default") return Promise.resolve();
-    try { return Notification.requestPermission().catch(function () {}); } catch (e) { return Promise.resolve(); }
+  /* --------------------- system notifications (HTTPS/localhost) -------------- */
+  function swReady() {
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return Promise.resolve(null);
+    return navigator.serviceWorker
+      .register("/phone-sw.js")
+      .then(function () { return navigator.serviceWorker.ready; })
+      .then(function (reg) { swReg = reg; return reg; })
+      .catch(function () { return null; });
   }
-  function systemNotify(title, body) {
+  function notifySystem(title, body) {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
-    var opts = { body: body, icon: "/phone-icon-192.png", badge: "/phone-icon-192.png", tag: "command-center-" + Date.now() };
-    try {
-      if (window.isSecureContext && navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
-        navigator.serviceWorker.getRegistration().then(function (reg) {
-          if (reg && reg.showNotification) reg.showNotification(title, opts);
-          else try { new Notification(title, opts); } catch (e) {}
-        }).catch(function () {});
-      } else {
-        new Notification(title, opts);
-      }
-    } catch (e) {}
+    var opts = { body: body, icon: "/phone-icon-192.png", badge: "/phone-icon-192.png", tag: "command-center-" + Date.now(), renotify: true };
+    if (window.isSecureContext && "serviceWorker" in navigator) {
+      swReady().then(function (reg) {
+        if (reg && reg.showNotification) {
+          try { reg.showNotification(title, opts); } catch (e) {}
+        } else {
+          try { new Notification(title, opts); } catch (e) {}
+        }
+      });
+    } else {
+      try { new Notification(title, opts); } catch (e) {}
+    }
+  }
+  function updateNotifUi() {
+    var btn = $("sysNotifBtn"), state = $("notifState");
+    var supported = "Notification" in window;
+    var secure = !!window.isSecureContext;
+    var perm = supported ? Notification.permission : "unsupported";
+    var text = "";
+    if (!supported) {
+      text = "System notifications: not available in this browser.";
+      show(btn, false);
+    } else if (!secure) {
+      text = "System notifications need HTTPS or localhost (browsers block them on plain Wi-Fi HTTP). You still get sound, vibration and banners — or open this page through a Tailscale / HTTPS link to get real system notifications.";
+      show(btn, false);
+    } else if (perm === "granted") {
+      text = "System notifications: on — permission granted and remembered by the browser.";
+      show(btn, false);
+    } else if (perm === "denied") {
+      text = "System notifications are blocked — tap the lock icon in the address bar → Notifications → Allow, then reload.";
+      show(btn, false);
+    } else {
+      text = "System notifications are off — tap “Enable system notifications”; the browser asks once and remembers your choice.";
+      show(btn, true);
+    }
+    state.textContent = text;
+    show(state, true);
+  }
+  async function enableSystemNotifications() {
+    if (!("Notification" in window) || !window.isSecureContext) { updateNotifUi(); return; }
+    var perm = Notification.permission;
+    if (perm === "default") {
+      try { perm = await Notification.requestPermission(); } catch (e) {}
+    }
+    swReg = await swReady();
+    updateNotifUi();
+    if (perm === "granted") {
+      var title = "System notifications are activated";
+      var body = "Command Center alerts will now appear as system notifications on this device.";
+      alerts.unshift({ title: title, body: body, at: Date.now() });
+      alerts = alerts.slice(0, 20);
+      renderAlerts();
+      notifySystem(title, body);
+      if (alertsEnabled) sound();
+    }
   }
   function notify(title, body) {
     alerts.unshift({ title: title, body: body, at: Date.now() });
@@ -273,7 +355,7 @@
     }
     if (!alertsEnabled) return;
     try { if (navigator.vibrate) navigator.vibrate([140, 70, 140]); } catch (e) {}
-    systemNotify(title, body);
+    notifySystem(title, body);
     sound();
   }
   function renderAlerts() {
@@ -295,14 +377,96 @@
   async function enableAlerts() {
     alertsEnabled = true;
     try { localStorage.setItem(ALERTS_KEY, "1"); } catch (e) {}
+    // Ask for Notification permission right inside the user's tap (only possible on HTTPS/localhost).
+    var permPromise = null;
+    if ("Notification" in window && window.isSecureContext && Notification.permission === "default") {
+      try { permPromise = Notification.requestPermission(); } catch (e) { permPromise = null; }
+    }
     try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") await audioCtx.resume(); } catch (e) {}
     startKeepAlive();
-    await requestSystemPermission();
-    if ("serviceWorker" in navigator && window.isSecureContext) {
-      try { swReg = await navigator.serviceWorker.register("/phone-sw.js"); } catch (e) {}
-    }
+    if (permPromise) { try { await permPromise; } catch (e) {} }
+    swReg = await swReady();
     updateAlertBtn();
+    updateNotifUi();
     notify("Alerts are on", "You will be notified when an agent needs approval, hits a rate limit, or a project reaches 100%. Background keep-alive is running — switch apps freely, just keep this tab open.");
+    if ("Notification" in window && Notification.permission === "granted") {
+      notifySystem("System notifications are activated", "Command Center alerts are now delivered as system notifications.");
+    }
+  }
+
+  /* --------------------------- prompts to agents ---------------------------- */
+  function renderPrompt(s) {
+    var sel = $("promptTarget");
+    var prev = sel.value || "__all__";
+    var opts = '<option value="__all__">All agents (workspace)</option>';
+    (s.projects || []).forEach(function (p) {
+      opts += '<option value="p:' + esc(p.slug) + '">Project · ' + esc(p.name) + '</option>';
+    });
+    (s.sessions || []).forEach(function (a) {
+      if (!a.id) return;
+      opts += '<option value="s:' + esc(a.id) + '">Agent · ' + esc(a.agent) + (a.projectName ? ' (' + esc(a.projectName) + ')' : '') + '</option>';
+    });
+    sel.innerHTML = opts;
+    var match = false;
+    for (var i = 0; i < sel.options.length; i++) { if (sel.options[i].value === prev) { match = true; break; } }
+    sel.value = match ? prev : "__all__";
+    var list = s.messages || [];
+    var html = "";
+    if (list.length) {
+      html = list.slice(0, 12).map(function (m) {
+        var label = m.status === "done" ? "Acked" : m.status === "delivered" ? "Delivered" : "Waiting for agent";
+        return '<div class="msg-row"><div class="msg-body">' + esc(m.body) + '</div><div class="msg-meta"><span class="msg-pill ' + esc(m.status) + '">' + label + '</span>' +
+          (m.projectName ? '<span>' + esc(m.projectName) + '</span>' : '<span>All agents</span>') +
+          (m.sessionAgent ? '<span>· ' + esc(m.sessionAgent) + '</span>' : '') +
+          '<span>· ' + timeAgo(m.createdAt) + '</span></div>' +
+          (m.ackNote ? '<div class="msg-meta" style="color:#8fb8e6">Agent note: ' + esc(m.ackNote) + '</div>' : '') +
+          '</div>';
+      }).join("");
+    } else {
+      html = '<p class="card-note">No prompts sent yet. Your agents read these with the get_inbox / wait_for_inbox MCP tools and confirm with ack_message.</p>';
+    }
+    $("promptList").innerHTML = html;
+  }
+
+  /* ---------------------- fast updates: phone SSE stream -------------------- */
+  function stopStream() {
+    streamConnected = false;
+    if (streamRetry) { clearTimeout(streamRetry); streamRetry = null; }
+    if (streamCtrl) { try { streamCtrl.abort(); } catch (e) {} streamCtrl = null; }
+  }
+  function connectStream() {
+    if (!token || !window.fetch || streamCtrl) return;
+    streamCtrl = new AbortController();
+    fetch("/api/phone/stream", { headers: { "x-phone-token": token, accept: "text/event-stream" }, signal: streamCtrl.signal })
+      .then(function (res) {
+        if (!res.ok || !res.body || !res.body.getReader) throw new Error("stream " + res.status);
+        streamConnected = true;
+        var reader = res.body.getReader();
+        var dec = new TextDecoder();
+        var buf = "";
+        function pump() {
+          return reader.read().then(function (r) {
+            if (r.done) throw new Error("stream ended");
+            buf += dec.decode(r.value, { stream: true });
+            var idx;
+            while ((idx = buf.indexOf("\n\n")) >= 0) {
+              var chunk = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              if (chunk.indexOf("event: revision") >= 0) {
+                if (pollTimer) clearTimeout(pollTimer);
+                pollTimer = setTimeout(poll, 120);
+              }
+            }
+            return pump();
+          });
+        }
+        return pump();
+      })
+      .catch(function () {
+        streamConnected = false;
+        streamCtrl = null;
+        if (token) streamRetry = setTimeout(connectStream, 2500);
+      });
   }
 
   function processAlerts(s) {
@@ -311,7 +475,10 @@
     s.rateLimited.forEach(function (r) { rate[r.agent + "|" + (r.projectName || "") + "|" + (r.resetAt || "")] = 1; });
     s.projects.forEach(function (p) { nowStatus[p.slug] = p.status; });
     if (!initialized) {
-      initialized = true; knownDecisions = pending; knownRate = rate; prevStatus = nowStatus; return;
+      initialized = true; knownDecisions = pending; knownRate = rate; prevStatus = nowStatus;
+      knownMsgStatus = {};
+      (s.messages || []).forEach(function (m) { knownMsgStatus[m.id] = m.status; });
+      return;
     }
     s.pendingDecisions.forEach(function (d) {
       if (!knownDecisions[d.id]) notify("Agent needs your input", (d.project && d.project.name ? d.project.name + " · " : "") + d.prompt);
@@ -324,6 +491,13 @@
       if (p.status === "complete" && prevStatus[p.slug] && prevStatus[p.slug] !== "complete") {
         notify(p.name + " is 100% complete", "Every task is claimed done. Open the dashboard to verify the evidence.");
       }
+    });
+    (s.messages || []).forEach(function (m) {
+      var was = knownMsgStatus[m.id];
+      if (was && was !== "done" && m.status === "done") {
+        notify("Agent acknowledged your prompt", (m.projectName ? m.projectName + " · " : "") + (m.ackNote || m.body.slice(0, 120)));
+      }
+      knownMsgStatus[m.id] = m.status;
     });
     knownDecisions = pending; knownRate = rate; prevStatus = nowStatus;
   }
@@ -383,6 +557,7 @@
       }).join("") + '</div>';
     }
     $("content").innerHTML = html;
+    renderPrompt(s);
   }
 
   /* ----------------------------- polling ----------------------------- */
@@ -395,21 +570,46 @@
     }).catch(function (err) {
       if (err.status === 401) {
         token = ""; try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
-        show($("main"), false); show($("pair"), true); pairError("This phone is no longer paired. Create a new code from the dashboard."); stopPolling();
+        show($("main"), false); show($("pair"), true); pairError("This phone is no longer paired. Create a new code from the dashboard."); stopPolling(); stopStream();
         return;
       }
       var live = $("live"); live.classList.add("offline"); live.querySelector("span").textContent = "Reconnecting to engine…";
-    }).finally(function () { if (token) pollTimer = setTimeout(poll, 2500); });
+    }).finally(function () { if (token) pollTimer = setTimeout(poll, streamConnected ? 8000 : 2500); });
   }
   function stopPolling() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
   function enterMain() {
     show($("pair"), false); show($("main"), true);
-    initialized = false; lastState = null; stopPolling(); poll();
+    initialized = false; lastState = null; knownMsgStatus = {}; stopPolling(); connectStream(); poll();
+    if (window.isSecureContext) swReady().then(function () { updateNotifUi(); });
   }
 
   $("claimBtn").addEventListener("click", function () { claim($("code").value); });
   $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") claim($("code").value); });
   $("alertBtn").addEventListener("click", function () { enableAlerts().catch(function () {}); });
+  $("sysNotifBtn").addEventListener("click", function () { enableSystemNotifications().catch(function () {}); });
+  $("promptSend").addEventListener("click", function () {
+    var text = $("promptText").value.trim();
+    if (!text) { $("promptText").focus(); return; }
+    var val = $("promptTarget").value || "__all__";
+    var payload = { body: text };
+    if (val.indexOf("p:") === 0) payload.project = val.slice(2);
+    else if (val.indexOf("s:") === 0) payload.sessionId = val.slice(2);
+    $("promptSend").disabled = true;
+    $("promptState").textContent = "Sending…";
+    api("/api/phone/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) })
+      .then(function () {
+        $("promptSend").disabled = false;
+        $("promptText").value = "";
+        $("promptState").textContent = "Prompt sent — your agents pick it up with get_inbox / wait_for_inbox and confirm with ack_message.";
+        if (pollTimer) clearTimeout(pollTimer);
+        poll();
+      })
+      .catch(function (err) {
+        $("promptSend").disabled = false;
+        $("promptState").textContent = "Could not send: " + ((err && err.message) || String(err));
+      });
+  });
+  $("promptRefresh").addEventListener("click", function () { if (pollTimer) clearTimeout(pollTimer); poll(); });
   $("testAlert").addEventListener("click", function () {
     notify("Test alert", "If you hear this chime while using another app, background keep-alive alerts are working.");
   });
@@ -421,7 +621,7 @@
   window.addEventListener("appinstalled", function () { installEvt = null; show($("installBtn"), false); });
   $("installBtn").addEventListener("click", function () { if (!installEvt) return; installEvt.prompt(); installEvt = null; show($("installBtn"), false); });
   $("unpair").addEventListener("click", function () {
-    stopPolling(); token = ""; try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+    stopPolling(); stopStream(); token = ""; try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     show($("main"), false); show($("pair"), true);
   });
   $("content").addEventListener("click", function (e) {
@@ -442,6 +642,8 @@
     alertsEnabled = localStorage.getItem(ALERTS_KEY) === "1";
   } catch (e) {}
   updateAlertBtn();
+  updateNotifUi();
+  if (token && window.isSecureContext) swReady();
   var params = new URLSearchParams(location.search);
   var codeParam = params.get("code");
   if (token) { enterMain(); }

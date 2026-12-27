@@ -207,8 +207,29 @@ export interface PhonePairInfo {
   code: string;
   expiresAt: string;
   urls: string[];
+  lanUrls?: string[];
+  tailscaleUrls?: string[];
+  publicUrls?: string[];
+  publicUrl?: string;
   port: number;
   ips: string[];
+  tailscaleIps?: string[];
+}
+
+export interface AgentMessageView {
+  id: string;
+  workspaceId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  body: string;
+  source: string;
+  status: "pending" | "delivered" | "done";
+  ackNote: string;
+  createdAt: string;
+  deliveredAt: string | null;
+  doneAt: string | null;
+  project: ProjectRef | null;
+  sessionAgent: string | null;
 }
 
 export interface ProjectDetail {

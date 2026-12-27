@@ -79,14 +79,16 @@ export const EVENT_LABEL: Record<string, string> = {
   decision_requested: "Asked you",
   decision_resolved: "You answered",
   rate_limit: "Rate limited",
+  user_prompt: "Prompt sent",
+  user_prompt_ack: "Prompt acknowledged",
 };
 
 export type Tone = "green" | "accent" | "amber" | "blue" | "muted";
 
 export function eventTone(type: string): Tone {
-  if (type === "task_verified" || type === "decision_resolved") return "green";
+  if (type === "task_verified" || type === "decision_resolved" || type === "user_prompt_ack") return "green";
   if (type === "task_blocked" || type === "decision_requested" || type === "rate_limit") return "amber";
-  if (type === "task_completed" || type === "plan_submitted") return "accent";
+  if (type === "task_completed" || type === "plan_submitted" || type === "user_prompt") return "accent";
   if (type === "task_started") return "blue";
   return "muted";
 }

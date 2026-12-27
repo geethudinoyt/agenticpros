@@ -6,12 +6,15 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
 import {
   authenticateToken,
   createWorkspace,
+  listAgentMessages,
   OpsError,
   pruneOldData,
   resolveDecision,
+  sendAgentPrompt,
 } from "./core/ops.ts";
 import { verifyEvidence } from "./core/verify.ts";
 import { createApp } from "./http/app.ts";
@@ -88,11 +91,28 @@ if (prunedTotal > 0) {
   );
 }
 
+function isTailscaleAddress(address: string, name: string): boolean {
+  if (/tailscale/i.test(name)) return true;
+  const parts = address.split(".").map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
 function lanIps(): string[] {
   const out: string[] = [];
-  for (const entries of Object.values(networkInterfaces())) {
+  for (const [name, entries] of Object.entries(networkInterfaces())) {
     for (const e of entries ?? []) {
-      if (e.family === "IPv4" && !e.internal) out.push(e.address);
+      if (e.family === "IPv4" && !e.internal && !isTailscaleAddress(e.address, name)) out.push(e.address);
+    }
+  }
+  return out;
+}
+
+/** Tailscale (100.64.0.0/10) addresses let a paired phone reach the engine from anywhere the VPN is on. */
+function tailscaleIps(): string[] {
+  const out: string[] = [];
+  for (const [name, entries] of Object.entries(networkInterfaces())) {
+    for (const e of entries ?? []) {
+      if (e.family === "IPv4" && !e.internal && isTailscaleAddress(e.address, name)) out.push(e.address);
     }
   }
   return out;
@@ -208,11 +228,29 @@ root.post("/api/phone/pair", async (c) => {
   if (!auth) return c.json({ error: "Unauthorized: workspace token required." }, 401);
   const pair = createPairCode(auth.workspaceId);
   const ips = lanIps();
-  const urls = (ips.length ? ips : ["127.0.0.1"]).map(
+  const tailscale = tailscaleIps();
+  // PUBLIC_URL = HTTPS tunnel / reverse proxy origin (cloudflared, ngrok, Tailscale Funnel…) — works away from home.
+  const publicUrl = (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  const lanUrls = (ips.length ? ips : ["127.0.0.1"]).map(
     (ip) => `http://${ip}:${port}/phone?code=${pair.code}`,
   );
+  const tailscaleUrls = tailscale.map((ip) => `http://${ip}:${port}/phone?code=${pair.code}`);
+  const publicUrls = publicUrl ? [`${publicUrl}/phone?code=${pair.code}`] : [];
+  // Best link first: public HTTPS (anywhere + system notifications) → Tailscale (anywhere) → same Wi-Fi.
+  const urls = [...publicUrls, ...tailscaleUrls, ...lanUrls];
   c.header("cache-control", "no-store");
-  return c.json({ code: pair.code, expiresAt: pair.expiresAt, urls, port, ips });
+  return c.json({
+    code: pair.code,
+    expiresAt: pair.expiresAt,
+    urls,
+    lanUrls,
+    tailscaleUrls,
+    publicUrls,
+    publicUrl,
+    port,
+    ips,
+    tailscaleIps: tailscale,
+  });
 });
 
 root.post("/api/phone/claim", async (c) => {
@@ -238,6 +276,63 @@ root.get("/api/phone/state", async (c) => {
   if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
   c.header("cache-control", "no-store");
   return c.json(await buildPhoneState(store, device.workspaceId));
+});
+
+// Remote control from the phone: list + send prompts for agents, and a fast SSE revision stream.
+root.get("/api/phone/messages", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  c.header("cache-control", "no-store");
+  return c.json({ messages: await listAgentMessages(store, device.workspaceId, 30) });
+});
+
+root.post("/api/phone/messages", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: { body?: string; project?: string | null; sessionId?: string | null } = {};
+  try {
+    body = (await c.req.json()) as typeof body;
+  } catch {
+    /* handled below */
+  }
+  try {
+    const message = await sendAgentPrompt(store, device.workspaceId, {
+      body: String(body?.body ?? ""),
+      project: body?.project ?? null,
+      sessionId: body?.sessionId ?? null,
+      source: "phone",
+    });
+    c.header("cache-control", "no-store");
+    return c.json({ message }, 201);
+  } catch (err) {
+    if (err instanceof OpsError) return c.json({ error: err.message }, err.status as 400);
+    throw err;
+  }
+});
+
+root.get("/api/phone/stream", (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  const workspaceId = device.workspaceId;
+  return streamSSE(c, async (stream) => {
+    let last = "";
+    let tick = 0;
+    while (!stream.aborted && !c.req.raw.signal.aborted) {
+      try {
+        const rev = await store.workspaceRevision(workspaceId);
+        if (rev !== last) {
+          last = rev;
+          await stream.writeSSE({ event: "revision", data: rev });
+        } else if (tick % 10 === 0) {
+          await stream.writeSSE({ event: "ping", data: String(Date.now()) });
+        }
+      } catch {
+        // keep the stream alive; the next tick retries
+      }
+      tick += 1;
+      await stream.sleep(600);
+    }
+  });
 });
 
 root.post("/api/phone/decisions/:id/resolve", async (c) => {

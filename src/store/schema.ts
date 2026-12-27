@@ -109,6 +109,23 @@ const INITIAL_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON agent_sessions(workspace_id, last_seen_at)`,
 ];
 
+const MESSAGE_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS agent_messages (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT,
+    session_id TEXT,
+    body TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'phone',
+    status TEXT NOT NULL DEFAULT 'pending',
+    ack_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    delivered_at TEXT,
+    done_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_messages_workspace ON agent_messages(workspace_id, created_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
   { version: "0001", name: "initial", statements: INITIAL_STATEMENTS },
   {
@@ -120,6 +137,11 @@ export const MIGRATIONS: Migration[] = [
     version: "0003",
     name: "task_dependencies",
     statements: [`ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'`],
+  },
+  {
+    version: "0004",
+    name: "agent_messages",
+    statements: MESSAGE_STATEMENTS,
   },
 ];
 
@@ -141,6 +163,7 @@ export const SCHEMA_STATEMENTS: string[] = [
           )
         : s,
   ),
+  ...MESSAGE_STATEMENTS,
 ];
 
 export const SCHEMA_SQL = SCHEMA_STATEMENTS.map((s) => `${s};`).join("\n\n");

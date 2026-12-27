@@ -15,11 +15,13 @@ import {
   getProjectDetail,
   getProjectHistory,
   getWorkspaceActivity,
+  listAgentMessages,
   listProjectSummaries,
   listSessionViews,
   OpsError,
   resolveDecision,
   searchWorkspace,
+  sendAgentPrompt,
   updateProjectMeta,
   verifyTask,
 } from "../core/ops.ts";
@@ -244,6 +246,23 @@ export function createApp(opts: AppOptions) {
 
   app.get("/api/export", async (c) => {
     return c.json(await exportWorkspace(store, c.get("workspaceId")));
+  });
+
+  // User prompts / instructions for agents (also sent from the paired phone)
+  app.get("/api/messages", async (c) => {
+    const messages = await listAgentMessages(store, c.get("workspaceId"), Number(c.req.query("limit") ?? 30));
+    return c.json({ messages });
+  });
+
+  app.post("/api/messages", async (c) => {
+    const body = (await readJson(c)) as { body?: string; project?: string | null; sessionId?: string | null };
+    const message = await sendAgentPrompt(store, c.get("workspaceId"), {
+      body: body?.body ?? "",
+      project: body?.project ?? null,
+      sessionId: body?.sessionId ?? null,
+      source: "dashboard",
+    });
+    return c.json({ message }, 201);
   });
 
   // Server-Sent Events: pushes a cheap revision fingerprint whenever workspace

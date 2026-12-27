@@ -1085,14 +1085,25 @@ export default function App() {
             </div>
           )}
           <div className="stack stack-sm">
-            {pairInfo.urls.map((url, i) => (
-              <CopyBlock
-                key={url}
-                label={i === 0 ? "Phone link (same Wi-Fi · auto-fills the code)" : `Alternate address ${i + 1}`}
-                value={url}
-              />
+            {(pairInfo.publicUrls ?? []).map((url) => (
+              <CopyBlock key={url} label="Public HTTPS link (works anywhere · system notifications enabled)" value={url} />
+            ))}
+            {(pairInfo.tailscaleUrls ?? []).map((url) => (
+              <CopyBlock key={url} label="Remote link · Tailscale (works anywhere both devices have Tailscale)" value={url} />
+            ))}
+            {(pairInfo.lanUrls ?? pairInfo.urls).map((url, i) => (
+              <CopyBlock key={url} label={i === 0 ? "Same Wi-Fi link (auto-fills the code)" : `Alternate LAN address ${i + 1}`} value={url} />
             ))}
           </div>
+          {!pairInfo.publicUrl && !(pairInfo.tailscaleUrls && pairInfo.tailscaleUrls.length > 0) && (
+            <p className="pair-note" style={{ marginTop: 10 }}>
+              <b>Away from the laptop?</b> This QR works on the same Wi-Fi. For anywhere access without any server code:
+              install <b>Tailscale</b> on this laptop and your phone (private VPN), then reopen Pair phone — an anywhere
+              link + QR appear automatically. Or run an HTTPS tunnel to this engine and start it with{" "}
+              <code>PUBLIC_URL=https://your-tunnel-host</code>. HTTPS also unlocks real system notifications and the
+              service worker on the phone.
+            </p>
+          )}
           <ol className="pair-steps" style={{ marginTop: 14 }}>
             <li>Keep the phone and this computer on the same Wi-Fi network.</li>
             <li>

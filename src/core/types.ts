@@ -117,6 +117,21 @@ export interface ProgressSnapshot {
   createdAt: string;
 }
 
+/** A prompt/instruction the user sent to agents from the dashboard or a paired phone. */
+export interface AgentMessage {
+  id: string;
+  workspaceId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  body: string;
+  source: string;
+  status: "pending" | "delivered" | "done";
+  ackNote: string;
+  createdAt: string;
+  deliveredAt: string | null;
+  doneAt: string | null;
+}
+
 export type SessionStatus = "working" | "idle" | "waiting" | "rate_limited" | "stopped";
 
 export interface AgentSession {

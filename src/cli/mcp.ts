@@ -506,6 +506,10 @@ async function handleLine(line: string): Promise<void> {
     if (toolName === "report_rate_limit" && !toolArgs.sessionId && sessionId) {
       forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
     }
+    // Inbox tools are session-aware: fill the wrapper's session so prompts sent to this session arrive.
+    if ((toolName === "get_inbox" || toolName === "wait_for_inbox") && !toolArgs.sessionId && sessionId) {
+      forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
+    }
     try {
       const out = await forward(forwardMessage);
       if (out.status === 202 || !out.text.trim()) return;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { OpsError, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForDecision, type SessionView } from "../core/ops.ts";
+import { OpsError, ackAgentMessage, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
 import { planGoalSchema, planTaskSchema, completeTaskSchema, evidenceSchema } from "../core/schemas.ts";
 import type { SqlStore } from "../store/sql-store.ts";
 
@@ -23,7 +23,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: "command-center", version: "0.1.0" };
+const SERVER_INFO = { name: "command-center", version: "0.5.0" };
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",
@@ -32,6 +32,7 @@ export const MCP_INSTRUCTIONS = [
   'If project.status is "planning": read the brief and codebase, then call submit_plan with concrete goals and tasks. Each task needs a title, description, acceptance criteria, a relative weight (1 = small, 5 = large) and a rough estimate. Give tasks that must run in order a "key" and list prerequisites in "dependsOn" (task keys). Reference goals by their key. If status is "active", follow nextStep instead of resubmitting the plan.',
   "Workflow: call start_task before working on a task. Call complete_task only when the acceptance criteria are actually met, and include concrete evidence (commit hash, test command/result, file path, URL). If you discover extra work, add_task. If you are blocked, call block_task with the reason. If you need the user's permission or a decision, call request_permission and then stop or work on something else; only the user can resolve it — call wait_for_decision with its decisionId (returns the moment the user answers, up to 120s) or check_decision later to read the answer.",
   "Call post_update for notable findings. Re-read get_project after user responses. Never mark work done that is not done, and never claim evidence you did not produce.",
+  "User prompts from the dashboard or paired phone: the user can send you instructions at any time. Call get_inbox (pass project and your sessionId) at the start of every turn and before you stop; when you have nothing else to do and the user may send instructions, call wait_for_inbox (long-polls up to 120s and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled — also report real progress with the normal task tools.",
   "Sessions & parallel agents: call register_session at session start (agent name/model, project, current taskId) and keep the returned sessionId. Call heartbeat_session when you start or switch tasks, when you resume, and at least every few minutes while working — including while you are running long shell commands, tests or builds (send status 'working') — so the user sees you as actively working instead of just connected. Call list_sessions before picking a task so parallel sessions do not duplicate each other's work. If an API rate limit or quota pauses you, call report_rate_limit (resetAt or retryAfterMinutes, window such as '5-hour window', and a short message) and stop cleanly; call heartbeat_session with status 'working' when you resume. Call end_session when you finish.",
 ].join("\n");
 
@@ -129,6 +130,24 @@ const schemas = {
       .max(120)
       .optional()
       .describe("How long to wait for the user (default 60, max 120). Returns as soon as they answer."),
+  }),
+  get_inbox: z.object({
+    project: z.string().min(1).max(80).optional().describe("Project slug to scope the inbox (workspace-wide prompts always apply)."),
+    sessionId: z.string().min(1).max(80).optional().describe("Your sessionId — also receives prompts sent to that session."),
+  }),
+  wait_for_inbox: z.object({
+    project: z.string().min(1).max(80).optional().describe("Project slug to scope the inbox."),
+    sessionId: z.string().min(1).max(80).optional().describe("Your sessionId."),
+    timeoutSeconds: z
+      .number()
+      .min(0)
+      .max(120)
+      .optional()
+      .describe("How long to wait for a prompt (default 60, max 120). Returns the moment one arrives."),
+  }),
+  ack_message: z.object({
+    messageId: z.string().min(1).max(80).describe("The id of the prompt from get_inbox / wait_for_inbox."),
+    note: z.string().max(500).optional().describe("Short note shown to the user (what you did about it)."),
   }),
   register_session: z.object({
     agent: z
@@ -278,6 +297,21 @@ const TOOL_META: Array<{
     name: "wait_for_decision",
     description:
       "Long-poll a request created by request_permission: returns the moment the user clicks Approve / Deny / Send answer in the dashboard or paired phone (up to timeoutSeconds, default 60, max 120), so you can continue immediately. If status is still 'pending' when it returns, keep doing other work or stop and tell the user what you asked.",
+  },
+  {
+    name: "get_inbox",
+    description:
+      "Read user prompts/instructions sent from the dashboard or paired phone (pending ones are marked delivered). Pass project and your sessionId (the wrapper fills sessionId automatically). Workspace-wide prompts always apply. Call at the start of every turn and before you stop.",
+  },
+  {
+    name: "wait_for_inbox",
+    description:
+      "Long-poll for a user prompt: returns the moment the user sends an instruction from the dashboard or phone (up to timeoutSeconds, default 60, max 120). Use when you are idle/waiting between steps.",
+  },
+  {
+    name: "ack_message",
+    description:
+      "Mark a user prompt from get_inbox / wait_for_inbox as handled, with an optional short note shown to the user on the dashboard and phone.",
   },
   {
     name: "register_session",
@@ -546,6 +580,22 @@ async function runTool(
     case "wait_for_decision": {
       const args = parseArgs(schemas.wait_for_decision, rawArgs);
       return waitForDecision(store, workspaceId, args.decisionId, args.timeoutSeconds);
+    }
+    case "get_inbox": {
+      const args = parseArgs(schemas.get_inbox, rawArgs);
+      return getAgentInbox(store, workspaceId, { project: args.project ?? null, sessionId: args.sessionId ?? null });
+    }
+    case "wait_for_inbox": {
+      const args = parseArgs(schemas.wait_for_inbox, rawArgs);
+      return waitForAgentInbox(store, workspaceId, {
+        project: args.project ?? null,
+        sessionId: args.sessionId ?? null,
+        timeoutSeconds: args.timeoutSeconds,
+      });
+    }
+    case "ack_message": {
+      const args = parseArgs(schemas.ack_message, rawArgs);
+      return ackAgentMessage(store, workspaceId, args.messageId, args.note);
     }
     case "register_session": {
       const args = parseArgs(schemas.register_session, rawArgs);

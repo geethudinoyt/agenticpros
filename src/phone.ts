@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { getOverview } from "./core/ops.ts";
+import { getOverview, listAgentMessages } from "./core/ops.ts";
 import type { SqlStore } from "./store/sql-store.ts";
 
 export interface PhoneDevice {
@@ -94,6 +94,7 @@ export interface PhoneState {
     message: string;
   }>;
   sessions: Array<{
+    id: string;
     agent: string;
     status: string;
     projectName: string | null;
@@ -102,12 +103,25 @@ export interface PhoneState {
     lastSeenAt: string;
     isStale: boolean;
   }>;
+  messages: Array<{
+    id: string;
+    body: string;
+    status: string;
+    source: string;
+    ackNote: string;
+    createdAt: string;
+    projectName: string | null;
+    sessionAgent: string | null;
+  }>;
   activity: Array<{ type: string; message: string; project: string; createdAt: string }>;
 }
 
 /** Compact, read-only snapshot of the workspace for the paired phone page. */
 export async function buildPhoneState(store: SqlStore, workspaceId: string): Promise<PhoneState> {
-  const ov = await getOverview(store, workspaceId, 14);
+  const [ov, allMessages] = await Promise.all([
+    getOverview(store, workspaceId, 14),
+    listAgentMessages(store, workspaceId, 25),
+  ]);
   return {
     workspace: ov.workspace.name,
     generatedAt: new Date().toISOString(),
@@ -149,6 +163,7 @@ export async function buildPhoneState(store: SqlStore, workspaceId: string): Pro
         message: s.statusMessage,
       })),
     sessions: ov.sessions.sessions.map((s) => ({
+      id: s.id,
       agent: s.agent,
       status: s.status,
       projectName: s.project?.name ?? null,
@@ -156,6 +171,16 @@ export async function buildPhoneState(store: SqlStore, workspaceId: string): Pro
       goalTitle: s.goalTitle,
       lastSeenAt: s.lastSeenAt,
       isStale: s.isStale,
+    })),
+    messages: allMessages.map((m) => ({
+      id: m.id,
+      body: m.body,
+      status: m.status,
+      source: m.source,
+      ackNote: m.ackNote,
+      createdAt: m.createdAt,
+      projectName: m.project?.name ?? null,
+      sessionAgent: m.sessionAgent,
     })),
     activity: ov.recentActivity.slice(0, 8).map((e) => ({
       type: e.type,

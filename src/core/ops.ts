@@ -7,3 +7,4 @@ export * from "./ops/history.ts";
 export * from "./ops/overview.ts";
 export * from "./ops/sessions.ts";
 export * from "./ops/workspace.ts";
+export * from "./ops/messages.ts";
