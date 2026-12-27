@@ -1,0 +1,312 @@
+/**
+ * Desktop browser flows (optional, needs Chrome/Edge installed):
+ *
+ *   npm run build --prefix web && npm run build
+ *   npm run test:e2e:desktop        # or npm run test:e2e for phone + desktop
+ *
+ * Starts a throwaway engine (temp data dir + random port), seeds the demo
+ * workspace, then drives the built dashboard at /app/ through:
+ * range selector, sidebar task search, cancel task, activity filter,
+ * edit project, evidence checks (file/commit pass, missing file fails 409),
+ * delete project and SSE live refresh.
+ */
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const root = resolve(import.meta.dirname, "..", "..");
+const port = 18820 + Math.floor(Math.random() * 150);
+const base = `http://127.0.0.1:${port}`;
+const workDir = mkdtempSync(join(tmpdir(), "cc-e2e-desktop-"));
+const dataDir = join(workDir, "data");
+mkdirSync(dataDir, { recursive: true });
+const dataFile = join(dataDir, "command-center.sqlite");
+const tokenFile = join(dataDir, "local-token.txt");
+const engineEntry = join(root, "dist", "local.mjs");
+const dashDir = join(root, "web", "dist");
+
+if (!existsSync(engineEntry)) fail("dist/local.mjs is missing — run `npm run build` first.");
+if (!existsSync(join(dashDir, "index.html"))) fail("web/dist is missing — run `npm run build --prefix web` first.");
+
+function fail(message) {
+  console.error(`E2E failed: ${message}`);
+  process.exitCode = 1;
+  throw new Error(message);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const engine = spawn(process.execPath, [engineEntry], {
+  cwd: workDir,
+  env: { ...process.env, PORT: String(port), DATA_FILE: dataFile, LOCAL_TOKEN_FILE: tokenFile, HOST: "127.0.0.1" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let engineLog = "";
+engine.stdout.on("data", (d) => (engineLog += d.toString()));
+engine.stderr.on("data", (d) => (engineLog += d.toString()));
+
+let browser;
+let repoDir = "";
+try {
+  // 1 · wait for engine
+  let up = false;
+  for (let i = 0; i < 80 && !up; i += 1) {
+    try {
+      up = (await fetch(`${base}/health`)).ok;
+    } catch {
+      /* not up yet */
+    }
+    if (!up) await sleep(150);
+  }
+  if (!up) fail(`engine did not start:\n${engineLog}`);
+  const token = readFileSync(tokenFile, "utf8").trim();
+
+  // 2 · seed the demo workspace into this throwaway engine
+  const seed = spawnSync(
+    process.execPath,
+    [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "scripts", "seed.ts")],
+    {
+      cwd: workDir,
+      env: { ...process.env, CC_URL: base, CC_TOKEN: token, DATA_FILE: dataFile },
+      encoding: "utf8",
+      timeout: 90000,
+    },
+  );
+  if (seed.status !== 0) fail(`seed failed:\n${seed.stdout}\n${seed.stderr}`);
+
+  // 3 · MCP + REST helpers
+  let rpcId = 0;
+  async function tool(name, args) {
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
+    }).then((r) => r.json());
+    const text = res.result?.content?.[0]?.text ?? "";
+    if (res.error || res.result?.isError) throw new Error(`${name}: ${text || JSON.stringify(res.error)}`);
+    return JSON.parse(text);
+  }
+  async function api(method, path, body) {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  }
+
+  // 4 · a project with a real temp repo to exercise evidence checks from the UI
+  repoDir = join(workDir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(join(repoDir, "note.md"), "hello evidence\n");
+  execFileSync("git", ["init", "-q"], { cwd: repoDir });
+  execFileSync("git", ["add", "note.md"], { cwd: repoDir });
+  execFileSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@example.com", "commit", "-q", "-m", "Initial evidence commit"], {
+    cwd: repoDir,
+  });
+  const commitHash = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+  const created = await api("POST", "/api/projects", { name: "Verify Demo", brief: "Original brief text", repoPath: repoDir });
+  if (created.status >= 300) fail(`create project failed: ${created.status}`);
+  const plan = await tool("submit_plan", {
+    project: "verify-demo",
+    goals: [{ key: "g", title: "Demo goal" }],
+    tasks: [
+      { title: "Write notes", goal: "g", weight: 1 },
+      { title: "Commit work", goal: "g", weight: 1 },
+      { title: "Fix absent file", goal: "g", weight: 1 },
+      { title: "Temp chore", goal: "g", weight: 1 },
+    ],
+  });
+  const taskByTitle = (title) => {
+    const t = plan.tasks.find((x) => x.title === title);
+    if (!t) throw new Error(`plan task missing: ${title}`);
+    return t;
+  };
+  const complete = async (title, summary, evidence) => {
+    const t = taskByTitle(title);
+    await tool("start_task", { project: "verify-demo", taskId: t.id });
+    await tool("complete_task", { project: "verify-demo", taskId: t.id, summary, evidence });
+  };
+  await complete("Write notes", "notes written", [
+    { type: "file", ref: "note.md" },
+    { type: "test", ref: "npm test" },
+  ]);
+  await complete("Commit work", "committed", [{ type: "commit", ref: commitHash }]);
+  await complete("Fix absent file", "claims fixed", [{ type: "file", ref: "missing.txt" }]);
+
+  // 5 · browser
+  const channels = process.env.E2E_CHANNEL ? [process.env.E2E_CHANNEL] : ["chrome", "msedge", undefined];
+  for (const channel of channels) {
+    try {
+      browser = await chromium.launch(channel ? { channel, headless: true } : { headless: true });
+      break;
+    } catch {
+      /* try next browser */
+    }
+  }
+  if (!browser) fail("no Chrome/Edge/Chromium available (set E2E_CHANNEL to a Playwright channel)");
+
+  const R = {};
+  const pageErrors = [];
+  const consoleErrors = [];
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push(m.text());
+  });
+  page.on("dialog", (d) => d.accept());
+
+  await page.goto(`${base}/app/#/`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".grid-kpis", { timeout: 15000 });
+  await page.waitForTimeout(500);
+
+  // flow 1 · range selector + persistence
+  const rangeBefore = await page.locator(".chart-card .card-sub").innerText();
+  if (!rangeBefore.includes("last 14 days")) fail(`unexpected initial range label: ${rangeBefore}`);
+  await page.locator(".range-tab", { hasText: "30d" }).click();
+  await page.waitForFunction(() => document.querySelector(".chart-card .card-sub")?.textContent?.includes("30 days"), null, { timeout: 8000 });
+  R.range = {
+    before: rangeBefore.trim(),
+    after: (await page.locator(".chart-card .card-sub").innerText()).trim(),
+    stored: await page.evaluate(() => localStorage.getItem("cc_range")),
+    active: (await page.locator(".range-tab.active").innerText()).trim(),
+    chartSvg: await page.locator(".chart-card .chart-wrap svg").count(),
+  };
+  if (R.range.stored !== "30" || R.range.active !== "30d" || R.range.chartSvg === 0) fail(`range selector broken: ${JSON.stringify(R.range)}`);
+
+  // flow 2 · sidebar task search → project navigation
+  await page.locator(".side-search-input").fill("streak");
+  await page.waitForSelector(".side-task-item", { timeout: 6000 });
+  const searchItems = await page.locator(".side-task-item").allInnerTexts();
+  if (!searchItems.some((t) => t.includes("Daily check-in and streak calculation"))) fail(`task search missed: ${JSON.stringify(searchItems)}`);
+  await page.locator(".side-task-item", { hasText: "Daily check-in and streak calculation" }).click();
+  await page.waitForFunction(() => document.querySelector(".page-title")?.textContent?.includes("Pulse Mobile"), null, { timeout: 8000 });
+  R.search = {
+    navigatedTitle: (await page.locator(".page-title").innerText()).replace(/\s+/g, " ").trim(),
+    queryCleared: (await page.locator(".side-search-input").inputValue()) === "",
+  };
+  if (!R.search.queryCleared) fail("search query was not cleared after navigation");
+
+  // flow 3 · cancel a task from the project page
+  const remindersRow = page.locator(".task", { hasText: "Local notification reminders" });
+  await remindersRow.scrollIntoViewIfNeeded();
+  await remindersRow.getByRole("button", { name: "Cancel task" }).click();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".task")].some((t) => t.textContent?.includes("Local notification reminders") && t.classList.contains("task-cancelled")),
+    null,
+    { timeout: 8000 },
+  );
+  R.cancelTask = { toast: (await page.locator(".toast").innerText().catch(() => "")).replace(/\s+/g, " ").trim() };
+
+  // flow 4 · activity filter for sessions & rate limits
+  await page.locator(".nav-item", { hasText: "Activity" }).click();
+  await page.waitForSelector(".table tbody tr .type-tag", { timeout: 10000 });
+  await page.locator('select[aria-label="Filter activity by type"]').selectOption("sessions");
+  await page.waitForFunction(
+    () => {
+      const tags = [...document.querySelectorAll(".table tbody tr .type-tag")].map((t) => t.textContent?.trim() ?? "");
+      return tags.length > 0 && tags.some((t) => t === "Rate limited");
+    },
+    null,
+    { timeout: 8000 },
+  );
+  R.activity = {
+    tags: [...new Set(await page.locator(".table tbody tr .type-tag").allInnerTexts())],
+    firstMessage: (await page.locator(".table tbody tr .td-message").first().innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 120),
+  };
+
+  // flow 5 · project edit modal, evidence checks, cancel, delete
+  await page.goto(`${base}/app/#/p/verify-demo`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".completion-card", { timeout: 10000 });
+  await page.getByRole("button", { name: "Edit project" }).click();
+  await page.waitForSelector(".modal");
+  const modalName = await page.locator(".modal input").nth(0).inputValue();
+  const modalRepo = await page.locator(".modal input").nth(1).inputValue();
+  if (modalName !== "Verify Demo" || modalRepo !== repoDir) fail(`edit modal prefill wrong: name="${modalName}" repo="${modalRepo}"`);
+  await page.locator(".modal textarea").fill("Updated brief via UI");
+  await page.locator(".modal").getByRole("button", { name: "Save changes" }).click();
+  await page.waitForFunction(() => document.querySelector(".page-sub")?.textContent?.includes("Updated brief via UI"), null, { timeout: 8000 });
+  if ((await page.locator(".modal").count()) !== 0) fail("edit modal did not close after saving");
+  R.editProject = { namePrefilled: true, repoPathPrefilled: true, briefSaved: true };
+
+  const rowA = page.locator(".task", { hasText: "Write notes" });
+  await rowA.scrollIntoViewIfNeeded();
+  await rowA.getByRole("button", { name: "Mark verified" }).click();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".task")].some((t) => t.textContent?.includes("Write notes") && t.classList.contains("task-verified")),
+    null,
+    { timeout: 10000 },
+  );
+  R.verifyFileAndTest = (await page.locator(".toast").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+
+  const rowCommit = page.locator(".task", { hasText: "Commit work" });
+  await rowCommit.scrollIntoViewIfNeeded();
+  await rowCommit.getByRole("button", { name: "Mark verified" }).click();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".task")].some((t) => t.textContent?.includes("Commit work") && t.classList.contains("task-verified")),
+    null,
+    { timeout: 10000 },
+  );
+  R.verifyCommit = { commitHash: commitHash.slice(0, 10), verified: true };
+
+  const rowB = page.locator(".task", { hasText: "Fix absent file" });
+  await rowB.scrollIntoViewIfNeeded();
+  await rowB.getByRole("button", { name: "Mark verified" }).click();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".task")].some((t) => t.textContent?.includes("Fix absent file") && t.querySelector(".form-error")),
+    null,
+    { timeout: 10000 },
+  );
+  const failError = (await rowB.locator(".form-error").innerText()).replace(/\s+/g, " ").trim();
+  const rowBClass = (await rowB.getAttribute("class")) ?? "";
+  if (!failError.includes("missing.txt")) fail(`evidence failure message wrong: ${failError}`);
+  if (!rowBClass.includes("task-done") || rowBClass.includes("task-verified")) fail(`task should stay claimed after failed check: ${rowBClass}`);
+  R.verifyMissingFile = { error: failError.slice(0, 160), stayedClaimed: true };
+
+  const rowC = page.locator(".task", { hasText: "Temp chore" });
+  await rowC.scrollIntoViewIfNeeded();
+  await rowC.getByRole("button", { name: "Cancel task" }).click();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".task")].some((t) => t.textContent?.includes("Temp chore") && t.classList.contains("task-cancelled")),
+    null,
+    { timeout: 8000 },
+  );
+
+  await page.getByRole("button", { name: "Edit project" }).click();
+  await page.waitForSelector(".modal");
+  await page.locator(".modal").getByRole("button", { name: "Delete project" }).click();
+  await page.waitForSelector(".grid-kpis", { timeout: 10000 });
+  await page.waitForTimeout(500);
+  R.deleteProject = {
+    onOverview: page.url().includes("#/"),
+    projectGone: (await page.locator(".project-card", { hasText: "Verify Demo" }).count()) === 0,
+    projectsNow: await page.locator(".project-card").count(),
+  };
+  if (!R.deleteProject.projectGone || !R.deleteProject.onOverview) fail(`delete project failed: ${JSON.stringify(R.deleteProject)}`);
+
+  // flow 6 · SSE live refresh: an API change appears without a manual reload
+  const t0 = Date.now();
+  await tool("post_update", { project: "taskflow", message: "SSE live update probe 42" });
+  await page.waitForFunction(() => document.body.innerText.includes("SSE live update probe 42"), null, { timeout: 8000 });
+  R.sse = { latencyMs: Date.now() - t0 };
+
+  // The missing-file check is an expected 409; anything else is a real problem.
+  const unexpectedConsole = consoleErrors.filter((t) => !/409|Failed to load resource/i.test(t));
+  if (pageErrors.length || unexpectedConsole.length) {
+    fail(`page errors: ${JSON.stringify({ pageErrors, unexpectedConsole })}`);
+  }
+  console.log(JSON.stringify({ ok: true, R, pageErrors, consoleErrors }, null, 2));
+} finally {
+  await browser?.close().catch(() => {});
+  engine.kill();
+  await sleep(400);
+  try {
+    rmSync(workDir, { recursive: true, force: true });
+  } catch {
+    /* Windows may keep the sqlite file locked for a moment */
+  }
+  if (process.exitCode) console.error(`engine log:\n${engineLog}`);
+}

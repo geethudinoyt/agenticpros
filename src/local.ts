@@ -1,0 +1,291 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import {
+  authenticateToken,
+  createWorkspace,
+  OpsError,
+  pruneOldData,
+  resolveDecision,
+} from "./core/ops.ts";
+import { verifyEvidence } from "./core/verify.ts";
+import { createApp } from "./http/app.ts";
+import { localHomeHtml } from "./local-page.ts";
+import {
+  buildPhoneState,
+  claimPairCode,
+  createPairCode,
+  phoneDeviceFromToken,
+  type PhoneDevice,
+} from "./phone.ts";
+import { SqlStore } from "./store/sql-store.ts";
+import { SqliteDriver } from "./store/sqlite-driver.ts";
+
+const port = Number(process.env.PORT ?? 8787);
+const hostname = process.env.HOST ?? "0.0.0.0";
+const dataFile = resolve(process.env.DATA_FILE ?? "./data/command-center.sqlite");
+mkdirSync(dirname(dataFile), { recursive: true });
+
+const driver = new SqliteDriver(dataFile);
+const store = new SqlStore(driver);
+await store.migrate();
+
+// One stable local workspace so the dashboard can connect with zero setup.
+const tokenFile = resolve(process.env.LOCAL_TOKEN_FILE ?? "./data/local-token.txt");
+let localToken = "";
+let localWorkspaceName = "";
+if (existsSync(tokenFile)) {
+  const saved = readFileSync(tokenFile, "utf8").trim();
+  if (saved) {
+    const auth = await authenticateToken(store, saved);
+    const ws = auth ? await store.getWorkspaceById(auth.workspaceId) : null;
+    if (ws) {
+      localToken = saved;
+      localWorkspaceName = ws.name;
+    }
+  }
+}
+if (!localToken) {
+  const created = await createWorkspace(store, "Local workspace");
+  localToken = created.token;
+  localWorkspaceName = created.name;
+  mkdirSync(dirname(tokenFile), { recursive: true });
+  writeFileSync(tokenFile, `${localToken}\n`, "utf8");
+}
+
+const bootstrapSecret = process.env.BOOTSTRAP_SECRET ?? "dev-bootstrap-secret";
+const allowedOrigins = (process.env.DASHBOARD_ORIGIN ?? "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const apiApp = createApp({
+  store,
+  bootstrapSecret,
+  localSession: {
+    token: localToken,
+    allowedOrigins,
+    allowVercel: process.env.ALLOW_VERCEL_APP !== "0",
+    pid: process.pid,
+  },
+  verifyEvidence,
+});
+
+// Retention: keep the SQLite file small. Configurable via env.
+const prune = await pruneOldData(store, {
+  eventsDays: Number(process.env.CC_EVENTS_RETENTION_DAYS ?? 90),
+  snapshotsDays: Number(process.env.CC_SNAPSHOTS_RETENTION_DAYS ?? 180),
+  sessionsDays: Number(process.env.CC_SESSIONS_RETENTION_DAYS ?? 30),
+});
+const prunedTotal = prune.removed.events + prune.removed.snapshots + prune.removed.sessions;
+if (prunedTotal > 0) {
+  console.log(
+    `  Retention: removed ${prune.removed.events} old events, ${prune.removed.snapshots} old snapshots, ${prune.removed.sessions} old sessions`,
+  );
+}
+
+function lanIps(): string[] {
+  const out: string[] = [];
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const e of entries ?? []) {
+      if (e.family === "IPv4" && !e.internal) out.push(e.address);
+    }
+  }
+  return out;
+}
+
+const apiUrl = `http://127.0.0.1:${port}`;
+// Assets ship next to the entrypoint: src/local.ts → ../web/dist, dist/local.mjs → ../web/dist.
+// Resolving from the module (not cwd) lets the installed CLI run from any directory.
+const moduleDir = dirname(fileURLToPath(import.meta.url));
+const distDir = resolve(moduleDir, "../web/dist");
+const publicDir = resolve(moduleDir, "../web/public");
+const hasDist = existsSync(resolve(distDir, "index.html"));
+const hostedUrl = (process.env.DASHBOARD_URL ?? "").trim();
+const localDashboardUrl = hasDist ? `${apiUrl}/app/` : hostedUrl || "http://127.0.0.1:5173/";
+
+const root = new Hono();
+
+// Branded landing page + optional built dashboard
+root.get("/", (c) =>
+  c.html(
+    localHomeHtml({
+      workspaceName: localWorkspaceName,
+      apiUrl,
+      mcpUrl: `${apiUrl}/mcp`,
+      dashboardUrl: localDashboardUrl,
+      hostedUrl: hasDist ? hostedUrl : "",
+      dataFile,
+    }),
+  ),
+);
+if (hasDist) {
+  root.get("/app", (c) => c.redirect("/app/"));
+  root.use(
+    "/app/*",
+    serveStatic({
+      root: distDir,
+      rewriteRequestPath: (p) => p.replace(/^\/app/, "") || "/",
+    }),
+  );
+  root.get("/app/*", serveStatic({ path: resolve(distDir, "index.html") }));
+}
+
+// --------------------------- phone companion --------------------------------
+// Pair once from the dashboard (Pair phone). The phone talks only to this engine.
+
+// The hosted/Vite dashboard calls /api/phone/pair from another origin; the phone page is same-origin.
+root.use(
+  "/api/phone/*",
+  cors({
+    origin: "*",
+    allowHeaders: ["Authorization", "Content-Type", "x-phone-token"],
+    allowMethods: ["GET", "POST", "OPTIONS"],
+    maxAge: 86400,
+  }),
+);
+
+const phonePagePath = () =>
+  existsSync(resolve(distDir, "phone.html"))
+    ? resolve(distDir, "phone.html")
+    : resolve(publicDir, "phone.html");
+root.get("/phone", (c) => c.html(readFileSync(phonePagePath(), "utf8")));
+root.get("/phone/", (c) => c.html(readFileSync(phonePagePath(), "utf8")));
+
+// Add to Home Screen: manifest + icons ship in web/public (dev) and web/dist (built / npm package).
+function phoneAsset(name: string): string | null {
+  for (const dir of [distDir, publicDir]) {
+    const file = resolve(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return null;
+}
+root.get("/phone.webmanifest", (c) => {
+  const file = phoneAsset("phone.webmanifest");
+  if (!file) return c.json({ error: "Not found" }, 404);
+  c.header("content-type", "application/manifest+json; charset=utf-8");
+  c.header("cache-control", "public, max-age=300");
+  return c.body(readFileSync(file, "utf8"));
+});
+const PHONE_ICONS: Array<[string, string]> = [
+  ["/phone-icon-180.png", "phone-icon-180.png"],
+  ["/phone-icon-192.png", "phone-icon-192.png"],
+  ["/phone-icon-512.png", "phone-icon-512.png"],
+  ["/phone-icon-maskable-512.png", "phone-icon-maskable-512.png"],
+];
+for (const [route, file] of PHONE_ICONS) {
+  root.get(route, (c) => {
+    const path = phoneAsset(file);
+    if (!path) return c.json({ error: "Not found" }, 404);
+    const bytes = new Uint8Array(readFileSync(path));
+    return c.body(bytes, 200, {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=86400",
+    });
+  });
+}
+
+function phoneAuth(c: { req: { header: (name: string) => string | undefined } }): PhoneDevice | null {
+  return phoneDeviceFromToken(c.req.header("x-phone-token") ?? c.req.header("authorization"));
+}
+
+root.post("/api/phone/pair", async (c) => {
+  const header = c.req.header("authorization") ?? "";
+  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
+  const auth = await authenticateToken(store, m?.[1]);
+  if (!auth) return c.json({ error: "Unauthorized: workspace token required." }, 401);
+  const pair = createPairCode(auth.workspaceId);
+  const ips = lanIps();
+  const urls = (ips.length ? ips : ["127.0.0.1"]).map(
+    (ip) => `http://${ip}:${port}/phone?code=${pair.code}`,
+  );
+  c.header("cache-control", "no-store");
+  return c.json({ code: pair.code, expiresAt: pair.expiresAt, urls, port, ips });
+});
+
+root.post("/api/phone/claim", async (c) => {
+  let body: { code?: string; name?: string } = {};
+  try {
+    body = (await c.req.json()) as { code?: string; name?: string };
+  } catch {
+    /* handled below */
+  }
+  const device = claimPairCode(String(body?.code ?? ""), body?.name);
+  if (!device) {
+    return c.json(
+      { error: "Invalid or expired pairing code. Create a new code from the dashboard." },
+      404,
+    );
+  }
+  c.header("cache-control", "no-store");
+  return c.json({ token: device.token, name: device.name });
+});
+
+root.get("/api/phone/state", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  c.header("cache-control", "no-store");
+  return c.json(await buildPhoneState(store, device.workspaceId));
+});
+
+root.post("/api/phone/decisions/:id/resolve", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: { status?: string; response?: string } = {};
+  try {
+    body = (await c.req.json()) as { status?: string; response?: string };
+  } catch {
+    /* handled below */
+  }
+  const allowed = ["approved", "denied", "answered"] as const;
+  if (!allowed.includes(body.status as (typeof allowed)[number])) {
+    return c.json({ error: "status must be approved, denied or answered." }, 400);
+  }
+  try {
+    const decision = await resolveDecision(store, device.workspaceId, c.req.param("id"), {
+      status: body.status as (typeof allowed)[number],
+      response: body.response ?? "",
+    });
+    return c.json({ decision });
+  } catch (err) {
+    if (err instanceof OpsError) return c.json({ error: err.message }, err.status as 400);
+    throw err;
+  }
+});
+
+// API + MCP app for everything else
+root.route("/", apiApp);
+
+serve({ fetch: root.fetch, port, hostname }, (info) => {
+  const ips = lanIps();
+  console.log("");
+  console.log("  Command Center — local engine");
+  console.log(`  Local home:   http://127.0.0.1:${info.port}/`);
+  if (hasDist) console.log(`  Dashboard:    http://127.0.0.1:${info.port}/app/`);
+  if (hostedUrl) console.log(`  Hosted UI:    ${hostedUrl}`);
+  console.log(`  API + MCP:    http://127.0.0.1:${info.port}  (MCP: /mcp)`);
+  if (ips.length > 0) {
+    console.log(`  Phone page:   http://${ips[0]}:${info.port}/phone  (pair from dashboard → Pair phone)`);
+  }
+  console.log(`  Workspace:    ${localWorkspaceName}`);
+  console.log(`  Data:         ${dataFile}`);
+  console.log(`  Token file:   ${tokenFile}  (the dashboard connects automatically)`);
+  if (!process.env.BOOTSTRAP_SECRET) {
+    console.log(`  Dev bootstrap secret: ${bootstrapSecret}`);
+  }
+  console.log("");
+});
+
+function shutdown() {
+  try {
+    driver.close();
+  } finally {
+    process.exit(0);
+  }
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

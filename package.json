@@ -1,0 +1,59 @@
+{
+  "name": "command-center-agent-mcp",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Installable MCP server + local engine + dashboard for tracking goals, sessions and progress across parallel coding agents.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "opencode",
+    "claude-code",
+    "codex",
+    "task-tracker",
+    "dashboard"
+  ],
+  "bin": {
+    "command-center-agent-mcp": "dist/mcp.mjs",
+    "command-center": "dist/local.mjs"
+  },
+  "files": [
+    "dist",
+    "web/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "dev": "tsx src/local.ts",
+    "engine": "node dist/local.mjs",
+    "mcp": "node dist/mcp.mjs",
+    "build:engine": "esbuild src/local.ts --bundle --platform=node --format=esm --outfile=dist/local.mjs",
+    "build:mcp": "esbuild src/cli/mcp.ts --bundle --platform=node --format=esm --outfile=dist/mcp.mjs",
+    "build": "npm run build:engine && npm run build:mcp && npm run build:bridge",
+    "prepack": "npm run build --prefix web && npm run build",
+    "test": "tsx --test tests/core.test.ts tests/wrapper.test.ts",
+    "test:e2e": "node tests/e2e/run-all.mjs",
+    "test:e2e:phone": "node tests/e2e/phone.e2e.mjs",
+    "test:e2e:desktop": "node tests/e2e/desktop.e2e.mjs",
+    "typecheck": "tsc --noEmit",
+    "build:bridge": "esbuild src/cli/bridge.ts --bundle --platform=node --format=esm --outfile=dist/bridge.mjs",
+    "seed": "tsx scripts/seed.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.0",
+    "hono": "^4.7.0",
+    "zod": "^3.24.0",
+    "zod-to-json-schema": "^3.25.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.66.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,728 @@
+import { z } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
+import { OpsError, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForDecision, type SessionView } from "../core/ops.ts";
+import { planGoalSchema, planTaskSchema, completeTaskSchema, evidenceSchema } from "../core/schemas.ts";
+import type { SqlStore } from "../store/sql-store.ts";
+
+export interface McpContext {
+  store: SqlStore;
+  workspaceId: string;
+}
+
+interface JsonRpcMessage {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: unknown;
+}
+
+interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+const SERVER_INFO = { name: "command-center", version: "0.1.0" };
+
+export const MCP_INSTRUCTIONS = [
+  "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",
+  "The platform — never you — computes completion percentages from task states. Do not invent or report percentages.",
+  "At the start of every session call get_project (omit project when the workspace has only one project). If the workspace has no project yet, call create_project with a name, brief and repoPath (the absolute path of your working directory) written from the codebase or the user's request, then continue with submit_plan.",
+  'If project.status is "planning": read the brief and codebase, then call submit_plan with concrete goals and tasks. Each task needs a title, description, acceptance criteria, a relative weight (1 = small, 5 = large) and a rough estimate. Give tasks that must run in order a "key" and list prerequisites in "dependsOn" (task keys). Reference goals by their key. If status is "active", follow nextStep instead of resubmitting the plan.',
+  "Workflow: call start_task before working on a task. Call complete_task only when the acceptance criteria are actually met, and include concrete evidence (commit hash, test command/result, file path, URL). If you discover extra work, add_task. If you are blocked, call block_task with the reason. If you need the user's permission or a decision, call request_permission and then stop or work on something else; only the user can resolve it — call wait_for_decision with its decisionId (returns the moment the user answers, up to 120s) or check_decision later to read the answer.",
+  "Call post_update for notable findings. Re-read get_project after user responses. Never mark work done that is not done, and never claim evidence you did not produce.",
+  "Sessions & parallel agents: call register_session at session start (agent name/model, project, current taskId) and keep the returned sessionId. Call heartbeat_session when you start or switch tasks, when you resume, and at least every few minutes while working. Call list_sessions before picking a task so parallel sessions do not duplicate each other's work. If an API rate limit or quota pauses you, call report_rate_limit (resetAt or retryAfterMinutes, window such as '5-hour window', and a short message) and stop cleanly; call heartbeat_session with status 'working' when you resume. Call end_session when you finish.",
+].join("\n");
+
+const projectArg = z
+  .string()
+  .max(60)
+  .optional()
+  .describe("Project slug. Optional when the workspace has exactly one project.");
+
+const schemas = {
+  list_projects: z.object({}),
+  create_project: z.object({
+    name: z.string().min(2).max(120).describe("Project name."),
+    brief: z
+      .string()
+      .max(8000)
+      .default("")
+      .describe(
+        "What the project is, who it is for, must-have features, constraints/stack and definition of done — written from the codebase and the user's request.",
+      ),
+    slug: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,39}$/)
+      .optional()
+      .describe("Optional URL-safe slug (lowercase letters, digits, dashes). Generated from the name if omitted."),
+    repoPath: z
+      .string()
+      .max(500)
+      .optional()
+      .describe(
+        "Absolute local path of the repository this project tracks. The local engine uses it to verify commit/file evidence before the user marks tasks verified.",
+      ),
+  }),
+  get_project: z.object({ project: projectArg }),
+  get_progress: z.object({ project: projectArg }),
+  submit_plan: z.object({
+    project: projectArg,
+    goals: z.array(planGoalSchema).min(1).max(20),
+    tasks: z.array(planTaskSchema).min(1).max(100),
+  }),
+  add_task: z.object({
+    project: projectArg,
+    title: z.string().min(2).max(160),
+    description: z.string().max(4000).default(""),
+    goal: z.string().max(60).optional().describe("Goal id or goal title."),
+    acceptance: z.array(z.string().min(1).max(400)).max(12).default([]),
+    weight: z.number().positive().max(100).default(1),
+    estimate: z.string().max(80).default(""),
+  }),
+  start_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60),
+    owner: z.string().max(60).optional().describe("Optional agent/session label."),
+  }),
+  complete_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60),
+    summary: z.string().min(1).max(1500).describe("What was done and where."),
+    evidence: z.array(evidenceSchema).min(1).max(12),
+  }),
+  verify_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60),
+    note: z.string().max(600).optional(),
+  }),
+  block_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60),
+    reason: z.string().min(3).max(800),
+  }),
+  reopen_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60),
+    reason: z.string().max(800).optional(),
+  }),
+  post_update: z.object({
+    project: projectArg,
+    message: z.string().min(1).max(2000),
+    taskId: z.string().max(60).optional(),
+  }),
+  request_permission: z.object({
+    project: projectArg,
+    prompt: z.string().min(3).max(1500).describe("What exactly you need approved/answered, and why."),
+    kind: z.enum(["permission", "decision", "question"]).default("permission"),
+    taskId: z.string().max(60).optional(),
+  }),
+  check_decision: z.object({
+    decisionId: z.string().min(1).max(60),
+  }),
+  wait_for_decision: z.object({
+    decisionId: z.string().min(1).max(60).describe("The id returned by request_permission."),
+    timeoutSeconds: z
+      .number()
+      .min(0)
+      .max(120)
+      .optional()
+      .describe("How long to wait for the user (default 60, max 120). Returns as soon as they answer."),
+  }),
+  register_session: z.object({
+    agent: z
+      .string()
+      .min(1)
+      .max(80)
+      .describe("Agent name and model, e.g. 'Claude Code / claude-sonnet-4.5' or 'OpenCode / gpt-5.2-codex'."),
+    project: projectArg,
+    taskId: z.string().max(60).optional().describe("Task you are working on now, if known."),
+    note: z.string().max(600).optional().describe("What you are about to do."),
+  }),
+  heartbeat_session: z.object({
+    sessionId: z.string().min(1).max(60),
+    status: z
+      .enum(["working", "idle", "waiting", "rate_limited", "stopped"])
+      .optional()
+      .describe(
+        "Current state. Omit to keep the previous status. Send 'working' when you resume after a rate limit; 'stopped' ends the session.",
+      ),
+    project: z.string().max(60).optional().describe("Project slug to switch the session to."),
+    taskId: z.string().max(60).optional().describe("Task id you are working on now."),
+    note: z.string().max(600).optional().describe("Short status note shown on the dashboard."),
+    rateLimitResetAt: z
+      .string()
+      .max(60)
+      .optional()
+      .describe("With status rate_limited: ISO 8601 time when the limit resets."),
+    rateLimitWindow: z
+      .string()
+      .max(60)
+      .optional()
+      .describe("With status rate_limited: quota window, e.g. '5-hour window' or '24-hour window'."),
+  }),
+  report_rate_limit: z.object({
+    sessionId: z.string().max(60).optional().describe("Your sessionId from register_session (recommended)."),
+    project: projectArg,
+    agent: z.string().max(80).optional().describe("Agent name/model if you have no sessionId yet."),
+    resetAt: z.string().max(60).optional().describe("ISO 8601 time when the limit resets, if known."),
+    retryAfterMinutes: z
+      .number()
+      .positive()
+      .max(43200)
+      .optional()
+      .describe("Minutes until the limit resets, if you know that instead of a timestamp."),
+    window: z.string().max(60).optional().describe("Quota window, e.g. '5-hour window', '24-hour window'."),
+    message: z
+      .string()
+      .max(600)
+      .optional()
+      .describe("Short note for the user about what stopped and what will resume."),
+  }),
+  end_session: z.object({
+    sessionId: z.string().min(1).max(60),
+    summary: z.string().max(600).optional().describe("Final note: what this session finished or left behind."),
+  }),
+  list_sessions: z.object({
+    project: projectArg,
+    includeStopped: z.boolean().optional().describe("Also return ended sessions."),
+  }),
+} as const;
+
+type ToolName = keyof typeof schemas;
+
+function jsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
+  const out = zodToJsonSchema(schema, { $refStrategy: "none" }) as Record<string, unknown>;
+  delete out.$schema;
+  return out;
+}
+
+function schemaBuilder(schema: z.ZodTypeAny): Record<string, unknown> {
+  return jsonSchema(schema);
+}
+
+const TOOL_META: Array<{
+  name: ToolName;
+  description: string;
+}> = [
+  {
+    name: "list_projects",
+    description:
+      "List all projects in the workspace with computed progress (percent, verifiedPercent), remaining task count and pending decisions. Start here if you don't know the project slug.",
+  },
+  {
+    name: "create_project",
+    description:
+      "Create a new project in this workspace with a name, brief, optional slug and optional repoPath (absolute local path of the working directory, so the local engine can verify evidence later). Use it only when the workspace has no project that fits the codebase or the user's request; then call submit_plan to populate it. The brief is what future sessions will read, so make it specific and end with a definition of done.",
+  },
+  {
+    name: "get_project",
+    description:
+      "Read the project brief, status, goals, tasks with ids/acceptance criteria, pending decisions, recent activity, computed progress and nextStep. Call this first in every session.",
+  },
+  {
+    name: "get_progress",
+    description:
+      "Compact computed progress for one project: weighted percent claimed done, verified percent, counts, remaining tasks and nextStep.",
+  },
+  {
+    name: "submit_plan",
+    description:
+      "Submit the initial plan while project.status is 'planning'. Goals have a local key and title; each task references a goal key and includes description, acceptance criteria, weight (relative size, 1-5) and estimate. Tasks may include a key and dependsOn (keys of tasks that must finish first); the server rejects unknown references and cycles, blocks start_task until dependencies are done, and leaves dependent tasks out of nextActions. The platform turns this into tracked tasks and computes all progress. Only allowed before work starts; use add_task for later additions.",
+  },
+  {
+    name: "add_task",
+    description:
+      "Add a newly discovered task to an existing project. Provide title, description, acceptance criteria, weight and optional goal id/title.",
+  },
+  {
+    name: "start_task",
+    description: "Mark a todo task as in_progress before you begin working on it.",
+  },
+  {
+    name: "complete_task",
+    description:
+      "Mark a task as done (claimed, not yet verified). Only call when acceptance criteria are met. Requires a summary and at least one concrete evidence item (commit, test, file, url, note). The platform records it as claimed done and moves progress; a separate verify_task marks it verified.",
+  },
+  {
+    name: "verify_task",
+    description:
+      "Mark a done (claimed) task as verified after checking its evidence and result. Only valid for tasks in 'done' status.",
+  },
+  {
+    name: "block_task",
+    description: "Mark a todo or in_progress task as blocked and record the reason.",
+  },
+  {
+    name: "reopen_task",
+    description:
+      "Move a blocked, done, verified or in_progress task back to todo (e.g. after user feedback or a failed check).",
+  },
+  {
+    name: "post_update",
+    description:
+      "Post a short progress note, finding or decision to the project activity feed. This does not change task status.",
+  },
+  {
+    name: "request_permission",
+    description:
+      "Ask the user for permission, a decision, or an answer to a question. Creates a pending request shown on the dashboard. An agent can NEVER resolve its own request; call check_decision to see whether the user answered.",
+  },
+  {
+    name: "check_decision",
+    description:
+      "Check whether the user has resolved a request created by request_permission. Returns status (pending/approved/denied/answered) and response.",
+  },
+  {
+    name: "wait_for_decision",
+    description:
+      "Long-poll a request created by request_permission: returns the moment the user clicks Approve / Deny / Send answer in the dashboard or paired phone (up to timeoutSeconds, default 60, max 120), so you can continue immediately. If status is still 'pending' when it returns, keep doing other work or stop and tell the user what you asked.",
+  },
+  {
+    name: "register_session",
+    description:
+      "Register this agent session so the user and other parallel sessions can see who is working on what. Call once at session start with your agent name/model and optional project/taskId/note. Returns a sessionId — reuse it in heartbeat_session, report_rate_limit and end_session. Call list_sessions before picking a task so two sessions do not duplicate work.",
+  },
+  {
+    name: "heartbeat_session",
+    description:
+      "Heartbeat your session: keeps it live, updates status (working/idle/waiting/rate_limited), current project/task and note. Call when you start or switch tasks, when you resume after a rate limit, and at least every few minutes while working. status 'stopped' ends the session; sending 'working' clears rate-limit fields.",
+  },
+  {
+    name: "report_rate_limit",
+    description:
+      "Report that an API rate limit or usage quota has paused your work. The dashboard shows 'progress paused — rate limited' with the reset time and quota window, so the user and other sessions know why nothing moves. Provide sessionId (or agent + project), resetAt (ISO 8601) or retryAfterMinutes, window (e.g. '5-hour window', '24-hour window') and a short message. When the limit resets, call heartbeat_session with status 'working'.",
+  },
+  {
+    name: "end_session",
+    description: "End your session when you finish; the summary becomes a final note on the session.",
+  },
+  {
+    name: "list_sessions",
+    description:
+      "List agent sessions in the workspace: who is working, on which project and task, status and any rate limits. Use it to coordinate with other parallel sessions.",
+  },
+];
+
+function parseArgs<T extends z.ZodTypeAny>(schema: T, args: unknown): z.infer<T> {
+  try {
+    return schema.parse(args ?? {});
+  } catch (err) {
+    if (err && typeof err === "object" && "issues" in err) {
+      const issues = (err as { issues: Array<{ path: Array<string | number>; message: string }> })
+        .issues;
+      const msg = issues
+        .slice(0, 8)
+        .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+        .join("; ");
+      throw new OpsError(400, `Invalid arguments: ${msg}`);
+    }
+    throw err;
+  }
+}
+
+function compactEvent(e: {
+  id: number;
+  type: string;
+  actor: string;
+  message: string;
+  taskId: string | null;
+  createdAt: string;
+}) {
+  return {
+    id: e.id,
+    type: e.type,
+    actor: e.actor,
+    message: e.message,
+    taskId: e.taskId,
+    createdAt: e.createdAt,
+  };
+}
+
+function compactSession(s: SessionView) {
+  return {
+    sessionId: s.id,
+    agent: s.agent,
+    status: s.status,
+    project: s.project?.slug ?? null,
+    taskId: s.taskId,
+    taskTitle: s.taskTitle,
+    goalTitle: s.goalTitle,
+    note: s.statusMessage,
+    rateLimitUntil: s.rateLimitUntil,
+    rateLimitWindow: s.rateLimitWindow,
+    rateLimitActive: s.rateLimitActive,
+    rateLimitExpired: s.rateLimitExpired,
+    isStale: s.isStale,
+    lastSeenAt: s.lastSeenAt,
+  };
+}
+
+async function agentView(ctx: McpContext, projectSlug: string | undefined) {
+  const project = await resolveProject(ctx.store, ctx.workspaceId, projectSlug);
+  const [detail, sessionData] = await Promise.all([
+    getProjectDetail(ctx.store, ctx.workspaceId, project.slug),
+    listSessionViews(ctx.store, ctx.workspaceId),
+  ]);
+  return {
+    project: detail.project,
+    progress: detail.progress,
+    nextStep: detail.nextStep,
+    goals: detail.goals.map((g) => ({
+      id: g.id,
+      title: g.title,
+      description: g.description,
+      taskCount: g.taskCount,
+      progress: g.progress,
+    })),
+    tasks: detail.tasks,
+    nextActions: detail.nextActions,
+    pendingDecisions: detail.pendingDecisions,
+    recentDecisions: detail.decisions
+      .filter((d) => d.status !== "pending")
+      .slice(0, 8)
+      .map((d) => ({
+        id: d.id,
+        kind: d.kind,
+        prompt: d.prompt,
+        status: d.status,
+        response: d.response,
+        resolvedAt: d.resolvedAt,
+      })),
+    recentActivity: detail.events.slice(0, 25).map(compactEvent),
+    sessions: {
+      summary: sessionData.summary,
+      items: sessionData.sessions.slice(0, 20).map(compactSession),
+    },
+  };
+}
+
+async function runTool(
+  ctx: McpContext,
+  name: string,
+  rawArgs: unknown,
+): Promise<unknown> {
+  const { store, workspaceId } = ctx;
+  switch (name) {
+    case "list_projects": {
+      parseArgs(schemas.list_projects, rawArgs);
+      const summaries = await listProjectSummaries(store, workspaceId);
+      return {
+        projects: summaries.map((s) => ({
+          slug: s.project.slug,
+          name: s.project.name,
+          status: s.project.status,
+          brief: s.project.brief.slice(0, 400),
+          percent: s.progress.percent,
+          verifiedPercent: s.progress.verifiedPercent,
+          remaining: s.progress.remaining,
+          totalTasks: s.progress.totalTasks,
+          counts: s.progress.counts,
+          pendingDecisions: s.pendingDecisions,
+          lastActivityAt: s.lastActivityAt,
+        })),
+        ...(summaries.length === 0
+          ? {
+              hint: "No projects yet. Call create_project with a name and a brief written from the codebase or the user's request, then call submit_plan.",
+            }
+          : {}),
+      };
+    }
+    case "create_project": {
+      const args = parseArgs(schemas.create_project, rawArgs);
+      const project = await createProject(store, workspaceId, {
+        name: args.name,
+        brief: args.brief,
+        slug: args.slug,
+        repoPath: args.repoPath,
+      });
+      return {
+        project: {
+          id: project.id,
+          slug: project.slug,
+          name: project.name,
+          status: project.status,
+          brief: project.brief,
+        },
+        nextStep:
+          "Project created. Explore the codebase, then call submit_plan with goals and weighted tasks (acceptance criteria, weight 1-5, rough estimate).",
+      };
+    }
+    case "get_project": {
+      const args = parseArgs(schemas.get_project, rawArgs);
+      return agentView(ctx, args.project);
+    }
+    case "get_progress": {
+      const args = parseArgs(schemas.get_progress, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      const detail = await getProjectDetail(store, workspaceId, project.slug);
+      return {
+        project: { slug: detail.project.slug, name: detail.project.name, status: detail.project.status },
+        progress: detail.progress,
+        pendingDecisions: detail.pendingDecisions.length,
+        nextActions: detail.nextActions,
+        nextStep: detail.nextStep,
+      };
+    }
+    case "submit_plan": {
+      const args = parseArgs(schemas.submit_plan, rawArgs);
+      const detail = await submitPlan(store, workspaceId, args.project ?? "", {
+        goals: args.goals,
+        tasks: args.tasks,
+      });
+      return {
+        project: detail.project.slug,
+        status: detail.project.status,
+        goals: detail.goals.map((g, i) => ({
+          id: g.id,
+          key: i < args.goals.length ? args.goals[i].key : undefined,
+          title: g.title,
+        })),
+        tasks: detail.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status })),
+        progress: detail.progress,
+        nextStep: detail.nextStep,
+      };
+    }
+    case "add_task": {
+      const args = parseArgs(schemas.add_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      const res = await addTask(store, workspaceId, project.slug, {
+        title: args.title,
+        description: args.description,
+        goal: args.goal,
+        acceptance: args.acceptance,
+        weight: args.weight,
+        estimate: args.estimate,
+      });
+      return res;
+    }
+    case "start_task": {
+      const args = parseArgs(schemas.start_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return startTask(store, workspaceId, project.slug, args.taskId, args.owner);
+    }
+    case "complete_task": {
+      const args = parseArgs(schemas.complete_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return completeTask(store, workspaceId, project.slug, args.taskId, {
+        summary: args.summary,
+        evidence: args.evidence,
+      });
+    }
+    case "verify_task": {
+      const args = parseArgs(schemas.verify_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return verifyTask(store, workspaceId, project.slug, args.taskId, "agent", args.note);
+    }
+    case "block_task": {
+      const args = parseArgs(schemas.block_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return blockTask(store, workspaceId, project.slug, args.taskId, args.reason);
+    }
+    case "reopen_task": {
+      const args = parseArgs(schemas.reopen_task, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return reopenTask(store, workspaceId, project.slug, args.taskId, args.reason);
+    }
+    case "post_update": {
+      const args = parseArgs(schemas.post_update, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return postUpdate(store, workspaceId, project.slug, args.message, args.taskId);
+    }
+    case "request_permission": {
+      const args = parseArgs(schemas.request_permission, rawArgs);
+      const project = await resolveProject(store, workspaceId, args.project);
+      return requestDecision(store, workspaceId, project.slug, {
+        kind: args.kind,
+        prompt: args.prompt,
+        taskId: args.taskId,
+      });
+    }
+    case "check_decision": {
+      const args = parseArgs(schemas.check_decision, rawArgs);
+      return checkDecision(store, workspaceId, args.decisionId);
+    }
+    case "wait_for_decision": {
+      const args = parseArgs(schemas.wait_for_decision, rawArgs);
+      return waitForDecision(store, workspaceId, args.decisionId, args.timeoutSeconds);
+    }
+    case "register_session": {
+      const args = parseArgs(schemas.register_session, rawArgs);
+      return registerSession(store, workspaceId, {
+        agent: args.agent,
+        project: args.project,
+        taskId: args.taskId,
+        note: args.note,
+      });
+    }
+    case "heartbeat_session": {
+      const args = parseArgs(schemas.heartbeat_session, rawArgs);
+      return heartbeatSession(store, workspaceId, {
+        sessionId: args.sessionId,
+        status: args.status,
+        project: args.project,
+        taskId: args.taskId,
+        note: args.note,
+        rateLimitResetAt: args.rateLimitResetAt,
+        rateLimitWindow: args.rateLimitWindow,
+      });
+    }
+    case "report_rate_limit": {
+      const args = parseArgs(schemas.report_rate_limit, rawArgs);
+      return reportRateLimit(store, workspaceId, {
+        sessionId: args.sessionId,
+        project: args.project,
+        agent: args.agent,
+        resetAt: args.resetAt,
+        retryAfterMinutes: args.retryAfterMinutes,
+        window: args.window,
+        message: args.message,
+      });
+    }
+    case "end_session": {
+      const args = parseArgs(schemas.end_session, rawArgs);
+      return endSession(store, workspaceId, args.sessionId, args.summary);
+    }
+    case "list_sessions": {
+      const args = parseArgs(schemas.list_sessions, rawArgs);
+      const data = await listSessionViews(store, workspaceId, {
+        projectSlug: args.project?.trim().toLowerCase() || undefined,
+        includeStopped: args.includeStopped === true,
+      });
+      return { summary: data.summary, sessions: data.sessions.map(compactSession) };
+    }
+    default:
+      throw new Error(`__UNKNOWN_TOOL__:${name}`);
+  }
+}
+
+export const TOOL_DEFINITIONS = TOOL_META.map((t) => ({
+  name: t.name,
+  description: t.description,
+  inputSchema: schemaBuilder(schemas[t.name]),
+}));
+
+function rpcError(
+  id: string | number | null,
+  code: number,
+  message: string,
+): JsonRpcResponse {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+/** Stateless MCP (Streamable HTTP, JSON responses) message handler. */
+export async function handleMcpMessage(
+  ctx: McpContext,
+  message: JsonRpcMessage,
+): Promise<JsonRpcResponse | null> {
+  const isNotification = !("id" in message) || message.id === undefined;
+  const id = isNotification ? null : (message.id ?? null);
+  const method = message.method;
+
+  if (!method) {
+    return isNotification ? null : rpcError(id, -32600, "Invalid Request: missing method");
+  }
+
+  if (isNotification) {
+    // notifications/initialized, notifications/cancelled, etc. — nothing to do.
+    return null;
+  }
+
+  switch (method) {
+    case "initialize": {
+      const params = (message.params ?? {}) as { protocolVersion?: string };
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: params.protocolVersion ?? "2025-06-18",
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: SERVER_INFO,
+          instructions: MCP_INSTRUCTIONS,
+        },
+      };
+    }
+    case "ping":
+      return { jsonrpc: "2.0", id, result: {} };
+    case "tools/list":
+      return { jsonrpc: "2.0", id, result: { tools: TOOL_DEFINITIONS } };
+    case "tools/call": {
+      const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+      if (typeof params.name !== "string") {
+        return rpcError(id, -32602, "Invalid params: tool name is required");
+      }
+      if (!(params.name in schemas) || !TOOL_DEFINITIONS.some((t) => t.name === params.name)) {
+        return rpcError(id, -32602, `Unknown tool: ${params.name}`);
+      }
+      try {
+        const result = await runTool(ctx, params.name, params.arguments);
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+            isError: false,
+          },
+        };
+      } catch (err) {
+        if (err instanceof OpsError) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Error: ${err.message}` }],
+              isError: true,
+            },
+          };
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.startsWith("__UNKNOWN_TOOL__:")) {
+          return rpcError(id, -32602, `Unknown tool: ${msg.split(":")[1]}`);
+        }
+        console.error("[command-center] tool error", err);
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: `Internal error: ${msg}` }],
+            isError: true,
+          },
+        };
+      }
+    }
+    default:
+      return rpcError(id, -32601, `Method not found: ${method}`);
+  }
+}
+
+export async function handleMcpPayload(
+  ctx: McpContext,
+  payload: unknown,
+): Promise<{ status: number; body: unknown }> {
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      return {
+        status: 200,
+        body: rpcError(null, -32600, "Invalid Request: empty batch"),
+      };
+    }
+    const responses: JsonRpcResponse[] = [];
+    for (const item of payload) {
+      if (!item || typeof item !== "object") {
+        responses.push(rpcError(null, -32600, "Invalid Request"));
+        continue;
+      }
+      const res = await handleMcpMessage(ctx, item as JsonRpcMessage);
+      if (res) responses.push(res);
+    }
+    if (responses.length === 0) return { status: 202, body: null };
+    return { status: 200, body: responses };
+  }
+  if (!payload || typeof payload !== "object") {
+    return { status: 200, body: rpcError(null, -32600, "Invalid Request") };
+  }
+  const res = await handleMcpMessage(ctx, payload as JsonRpcMessage);
+  if (!res) return { status: 202, body: null };
+  return { status: 200, body: res };
+}

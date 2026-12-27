@@ -1,0 +1,228 @@
+/**
+ * End-to-end phone companion test (optional, needs Chrome/Edge installed):
+ *
+ *   npm run build --prefix web && npm run build     # builds the dashboard + engine
+ *   npm run test:e2e
+ *
+ * Starts a throwaway local engine (temp data dir + random port), creates a
+ * project/plan/session over MCP, opens the built dashboard, pairs a phone from
+ * the "Pair phone" dialog, approves a permission request on the phone (the
+ * waiting agent's wait_for_decision resolves) and checks the 100% alert.
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const root = resolve(import.meta.dirname, "..", "..");
+const port = 18500 + Math.floor(Math.random() * 300);
+const base = `http://127.0.0.1:${port}`;
+const workDir = mkdtempSync(join(tmpdir(), "cc-e2e-"));
+const dataFile = join(workDir, "e2e.sqlite");
+const tokenFile = join(workDir, "token.txt");
+const engineEntry = join(root, "dist", "local.mjs");
+const dashDir = join(root, "web", "dist");
+
+if (!existsSync(engineEntry)) fail("dist/local.mjs is missing — run `npm run build` first.");
+if (!existsSync(join(dashDir, "index.html"))) fail("web/dist is missing — run `npm run build --prefix web` first.");
+
+function fail(message) {
+  console.error(`E2E failed: ${message}`);
+  process.exitCode = 1;
+  throw new Error(message);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const engine = spawn(process.execPath, [engineEntry], {
+  cwd: workDir,
+  env: { ...process.env, PORT: String(port), DATA_FILE: dataFile, LOCAL_TOKEN_FILE: tokenFile, HOST: "0.0.0.0" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let engineLog = "";
+engine.stdout.on("data", (d) => (engineLog += d.toString()));
+engine.stderr.on("data", (d) => (engineLog += d.toString()));
+
+let browser;
+try {
+  // 1 · wait for engine
+  let up = false;
+  for (let i = 0; i < 80 && !up; i += 1) {
+    try {
+      up = (await fetch(`${base}/health`)).ok;
+    } catch {
+      /* not up yet */
+    }
+    if (!up) await sleep(150);
+  }
+  if (!up) fail(`engine did not start:\n${engineLog}`);
+
+  const token = readFileSync(tokenFile, "utf8").trim();
+  const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  let rpcId = 0;
+  async function tool(name, args) {
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
+    }).then((r) => r.json());
+    const text = res.result?.content?.[0]?.text ?? "";
+    if (res.error || res.result?.isError) throw new Error(`${name}: ${text || JSON.stringify(res.error)}`);
+    return JSON.parse(text);
+  }
+
+  // 2 · seed work over MCP: one project, one goal, one task, two agent sessions, one rate-limited
+  const project = await tool("create_project", { name: "E2E App", brief: "Phone companion end-to-end test." });
+  const slug = project.project.slug;
+  const plan = await tool("submit_plan", {
+    project: slug,
+    goals: [{ key: "g", title: "Ship the feature" }],
+    tasks: [{ key: "t", title: "Build the feature", goal: "g", weight: 1 }],
+  });
+  const taskId = plan.tasks[0].id;
+  const session = await tool("register_session", { agent: "E2E Agent", project: slug });
+  const paused = await tool("register_session", { agent: "Paused Agent", project: slug });
+  await tool("report_rate_limit", {
+    sessionId: paused.sessionId,
+    project: slug,
+    window: "5-hour window",
+    retryAfterMinutes: 90,
+    message: "E2E quota pause",
+  });
+  void session;
+
+  // local-session: loopback works
+  const localStatus = (await fetch(`${base}/api/local-session`)).status;
+
+  // 2b · Add to Home Screen: manifest + icons are served by the engine
+  const manifestRes = await fetch(`${base}/phone.webmanifest`);
+  const manifest = await manifestRes.json().catch(() => null);
+  const iconChecks = {};
+  for (const icon of ["/phone-icon-180.png", "/phone-icon-192.png", "/phone-icon-512.png", "/phone-icon-maskable-512.png"]) {
+    const ir = await fetch(`${base}${icon}`);
+    iconChecks[icon] = `${ir.status} ${ir.headers.get("content-type")}`;
+  }
+  const phoneHtml = await (await fetch(`${base}/phone`)).text();
+  const pwa = {
+    manifestStatus: manifestRes.status,
+    manifestName: manifest?.name,
+    startUrl: manifest?.start_url,
+    display: manifest?.display,
+    icons: manifest?.icons?.length ?? 0,
+    iconChecks,
+    htmlLinksManifest: phoneHtml.includes('rel="manifest"'),
+    htmlLinksAppleIcon: phoneHtml.includes('rel="apple-touch-icon"'),
+  };
+  if (
+    manifestRes.status !== 200 ||
+    manifest?.start_url !== "/phone" ||
+    manifest?.display !== "standalone" ||
+    (manifest?.icons?.length ?? 0) < 3 ||
+    !pwa.htmlLinksManifest ||
+    !pwa.htmlLinksAppleIcon ||
+    !Object.values(iconChecks).every((v) => v.startsWith("200 image/png"))
+  ) {
+    fail(`PWA assets broken: ${JSON.stringify(pwa)}`);
+  }
+
+  // 3 · browser
+  const channels = process.env.E2E_CHANNEL ? [process.env.E2E_CHANNEL] : ["chrome", "msedge", undefined];
+  for (const channel of channels) {
+    try {
+      browser = await chromium.launch(channel ? { channel, headless: true } : { headless: true });
+      break;
+    } catch {
+      /* try next browser */
+    }
+  }
+  if (!browser) fail("no Chrome/Edge/Chromium available (set E2E_CHANNEL to a Playwright channel)");
+  const errors = [];
+  const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const desktop = await desktopCtx.newPage();
+  desktop.on("pageerror", (e) => errors.push(`desktop: ${e}`));
+  await desktop.goto(`${base}/app/#/`, { waitUntil: "domcontentloaded" });
+  await desktop.waitForSelector(".grid-kpis", { timeout: 15000 });
+
+  // Pair phone from the dashboard modal
+  await desktop.getByRole("button", { name: "Pair phone" }).click();
+  await desktop.waitForSelector(".pair-code", { timeout: 8000 });
+  const code = (await desktop.locator(".pair-code").innerText()).trim();
+  if (!/^[A-Z0-9]{6}$/.test(code)) fail(`unexpected pairing code "${code}"`);
+  const urls = await desktop.locator(".modal .copy-frame code").allInnerTexts();
+  const lanUrl = urls.find((u) => u.includes("/phone?code="));
+  if (!lanUrl) fail("pair dialog did not show a phone link");
+
+  // Open the phone page. Prefer the LAN link; fall back to loopback if the LAN address is unreachable here.
+  const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const phone = await phoneCtx.newPage();
+  phone.on("pageerror", (e) => errors.push(`phone: ${e}`));
+  const fallbackUrl = `${base}/phone?code=${code}`;
+  await phone.goto(lanUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
+  if (!(await phone.locator("#main:not(.hidden)").count())) {
+    await phone.goto(fallbackUrl, { waitUntil: "domcontentloaded" });
+  }
+  await phone.waitForSelector("#main:not(.hidden)", { timeout: 12000 });
+  await phone.waitForFunction(() => document.querySelectorAll("#content .proj-row").length >= 1, null, { timeout: 12000 });
+  const initial = {
+    overall: (await phone.locator("#content .overall .num").innerText()).trim(),
+    project: (await phone.locator("#content .proj-row").first().innerText()).replace(/\s+/g, " ").trim(),
+    hasRateLimitBanner: (await phone.locator("#content .banner").innerText()).includes("Rate limited"),
+    hasAgent: (await phone.locator("#content").innerText()).includes("E2E Agent"),
+  };
+  if (initial.overall !== "0%") fail(`expected 0% before work, got ${initial.overall} (${JSON.stringify(initial)})`);
+  if (!initial.hasRateLimitBanner || !initial.hasAgent) fail("phone state missing rate-limit banner or agent");
+
+  // Enable alerts
+  await phone.locator("#alertBtn").click();
+  await phone.waitForFunction(() => document.querySelector("#alertBtn")?.classList.contains("on"), null, { timeout: 4000 });
+
+  // 4 · permission request → phone alert + card → Approve → wait_for_decision resolves
+  const prompt = `E2E approval ${Date.now()}: allow the deploy?`;
+  const perm = await tool("request_permission", { project: slug, prompt });
+  const waiting = tool("wait_for_decision", { decisionId: perm.id, timeoutSeconds: 25 });
+  await phone.waitForFunction((text) => document.querySelector("#content")?.textContent?.includes(text), prompt, { timeout: 12000 });
+  await phone.waitForFunction((text) => document.querySelector("#alertsHere")?.textContent?.includes(text), "Agent needs your input", { timeout: 6000 });
+  const card = phone.locator("#content .card.decision", { hasText: prompt }).first();
+  await card.locator('[data-act="approved"]').scrollIntoViewIfNeeded();
+  await card.locator('[data-act="approved"]').click();
+  const resolved = await waiting;
+  if (resolved.status !== "approved") fail(`wait_for_decision returned "${resolved.status}" instead of approved`);
+  await phone.waitForFunction(
+    (text) => !Array.from(document.querySelectorAll("#content .card.decision")).some((c) => c.textContent.includes(text)),
+    prompt,
+    { timeout: 10000 },
+  );
+
+  // 5 · complete the only task → project 100% → phone alert
+  await tool("start_task", { project: slug, taskId });
+  await tool("complete_task", { project: slug, taskId, summary: "Done in e2e", evidence: [{ type: "note", ref: "e2e" }] });
+  await phone.waitForFunction(() => document.querySelector("#alertsHere")?.textContent?.includes("100% complete"), null, { timeout: 12000 });
+  const finalOverall = (await phone.locator("#content .overall .num").innerText()).trim();
+  if (finalOverall !== "100%") fail(`expected 100% after completion, got ${finalOverall}`);
+  const alertText = (await phone.locator("#alertsHere").innerText()).replace(/\s+/g, " ").trim();
+
+  if (errors.length) fail(`page errors: ${errors.join(" | ")}`);
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        code,
+        lanUrl,
+        localSessionLoopback: localStatus,
+        pwa,
+        phone: { initial, finalOverall },
+        approval: { waitedForUser: true, resolved: resolved.status, cardRemoved: true },
+        completionAlert: alertText.slice(0, 160),
+        errors,
+      },
+      null,
+      2,
+    ),
+  );
+} finally {
+  await browser?.close().catch(() => {});
+  engine.kill();
+  await sleep(300);
+  rmSync(workDir, { recursive: true, force: true });
+  if (process.exitCode) console.error(`engine log:\n${engineLog}`);
+}

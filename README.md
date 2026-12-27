@@ -1,0 +1,373 @@
+# Command Center
+
+One live view of what your coding agents actually shipped — across projects, across sessions, across harnesses.
+
+The **website is only a viewer**: the Vercel-hosted dashboard finds a small **local engine** on your machine (`http://127.0.0.1:8787`) and connects automatically — no account, no token to paste. The engine holds the database, the MCP server and your tokens. Agents connect over **MCP** (or plain HTTP), report tasks and sessions, and the platform — never the agent — computes every percentage.
+
+![Overview](docs/overview.png)
+
+- **Progresses** — one page with a weighted progress bar for every project and every goal; hover any bar for exact claimed / verified / remaining points.
+- **Agents** — every live MCP session, what it is working on, when it last checked in, and any **rate-limit pause** with reset time and quota window.
+- **Phone companion** — pair an Android phone from the dashboard and get the same live view, **approve agent requests from the phone** (the waiting agent continues immediately), and chime/vibrate/banner alerts when an agent needs you or a project reaches 100%.
+- **The rest** — Overview with delivery trend chart, Projects, Needs input inbox, Activity table, and the **one-paste agent setup prompt**.
+
+```
+┌─────────────────────────────┐   MCP / JSON-RPC over HTTP   ┌─────────────────────────────────┐
+│ Claude Code · OpenCode      │ ───────────────────────────▶ │  Local engine (your machine)     │
+│ Codex · Antigravity · any   │                              │  127.0.0.1:8787 (LAN for phone)  │
+│ future MCP agent            │ ◀─────────────────────────── │  /mcp  MCP server (20 tools)     │
+└─────────────────────────────┘                              │  /api  REST API + SSE + alerts  │
+┌─────────────────────────────┐   fetches localhost, auto    │  /phone paired phone companion   │
+│ Dashboard (Vercel or /app/) │ ───────────────────────────▶ │  /app  built dashboard (offline) │
+│ React + Vite                │   /api/local-session         │  data/command-center.sqlite      │
+└─────────────────────────────┘                              └─────────────────────────────────┘
+```
+
+**Private by design:** there is no cloud engine and no hosted database. The only thing hosted is the dashboard's static code (on Vercel). Your data, tokens, agents and phone page all live in the engine on your machine.
+
+---
+
+## Quick start — local engine (recommended, zero setup)
+
+Requirements: Node 24+ (built and tested on Node 26), npm.
+
+```bash
+npm install
+npm run dev            # local engine on http://127.0.0.1:8787 (creates data/local-token.txt automatically)
+npm run seed           # optional: seed 4 demo projects + live sessions into the engine's workspace
+```
+
+Open **http://127.0.0.1:8787/** — the branded local landing page — and press **Open dashboard** (`/app/`), or run `npm run dev` in `web/` and open `http://127.0.0.1:5173`. Either way the dashboard finds the engine and signs in automatically. **You never paste a token.**
+
+For the demo, `npm run seed` adds:
+
+| Project | Progress | What it shows |
+| --- | --- | --- |
+| TaskFlow — Team Task Manager | 52.9% claimed · 17.6% verified | 2 sessions, one paused by a 5-hour rate limit, blocked task, pending permission |
+| Atlas API Gateway | 46.2% claimed · 23.1% verified | working session, pending question |
+| Pulse Mobile — Habit Tracker | 30% claimed · 10% verified | working + idle sessions |
+| Portfolio Redesign | 0% | still planning — waiting for an agent |
+
+Demo history is spread across the last ~12 days for trend charts (local SQLite only; real work always uses real timestamps). If the local workspace already has projects, `seed` stops with a reset hint: delete `data/command-center.sqlite*` and `data/local-token.txt`, restart the engine, seed again.
+
+### Install the MCP in an agent (zero config)
+
+`command-center-agent-mcp` is an installable **stdio MCP server that doubles as the installer**. Once an agent spawns it, it:
+
+- finds the local engine at `CC_URL` (default `http://127.0.0.1:8787`), or **starts the bundled engine itself** (`dist/local.mjs`) with data in `~/.command-center` (override with `COMMAND_CENTER_HOME`);
+- reads this machine's workspace token via `/api/local-session` (no token in agent config; `CC_TOKEN` overrides for remote engines);
+- forwards stdio MCP JSON-RPC to `/mcp`;
+- **registers a session automatically** from `initialize.clientInfo` (for example "Claude Code (claude-code 2.1.4)"), heartbeats it, switches to `idle` after inactivity, attaches project/task context from `create_project` / `start_task` / `complete_task`, injects its `sessionId` into `report_rate_limit` calls, pauses auto-heartbeats while rate-limited, adopts an explicit `register_session` without duplicates, and ends the session on disconnect.
+
+So: install the MCP → the engine starts → the dashboard (Vercel or `/app/`) auto-connects and **Overview / Progresses / Agents show the session live**.
+
+```bash
+npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web build for the npm package)
+```
+
+**Claude Code**
+```bash
+# from a local checkout (works now)
+claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
+
+# from npm (published as command-center-agent-mcp@0.1.0)
+claude mcp add command-center -- npx -y command-center-agent-mcp
+```
+
+**OpenCode** — merge into `opencode.json`:
+```json
+{
+  "mcp": {
+    "command-center": {
+      "type": "local",
+      "command": ["node", "/absolute/path/to/command-center/dist/mcp.mjs"],
+      "enabled": true
+    }
+  }
+}
+```
+(Published: `"command": ["npx", "-y", "command-center-agent-mcp"]`.)
+
+**Any other stdio-MCP harness**: register the local command `node /absolute/path/to/command-center/dist/mcp.mjs` (or `npx -y command-center-agent-mcp`). Harnesses that only take HTTP can still use the remote endpoint from the Connect agents page.
+
+Wrapper env overrides: `CC_URL`, `CC_TOKEN`, `CC_AGENT_NAME`, `CC_ENGINE_ENTRY`, `COMMAND_CENTER_HOME` (default `~/.command-center`, used when it auto-starts the engine), `CC_DATA_FILE`, `CC_TOKEN_FILE`, `CC_HEARTBEAT_MS` (default 25000), `CC_IDLE_AFTER_MS` (default 150000). stdout is protocol-only; logs go to stderr.
+
+Checks:
+
+```bash
+npm test               # 17 tests (API/MCP in-memory SQLite + stdio wrapper auto-starting the built engine)
+npm run typecheck
+cd web && npm run build
+npm run test:e2e       # optional browser e2e: phone companion + desktop flows (needs Chrome or Edge installed)
+```
+
+Local engine env vars: `PORT` (8787), `HOST` (default `0.0.0.0`, needed for phone pairing on Wi-Fi; use `127.0.0.1` to restrict to this computer), `DATA_FILE`, `LOCAL_TOKEN_FILE`, `BOOTSTRAP_SECRET` (dev default), `DASHBOARD_ORIGIN` (comma-separated extra allowed origins), `ALLOW_VERCEL_APP=0` (disallow all `*.vercel.app` origins - pair with `DASHBOARD_ORIGIN` for production), `DASHBOARD_URL` (link shown on the landing page when `/app` is not built), retention: `CC_EVENTS_RETENTION_DAYS` (90), `CC_SNAPSHOTS_RETENTION_DAYS` (180), `CC_SESSIONS_RETENTION_DAYS` (30).
+
+---
+
+## Hosted dashboard + local engine (Vercel + localhost)
+
+This is the intended deployment: **only the dashboard code lives on Vercel; everything else runs on the user's machine.** Live deployment: **https://agenticpros.vercel.app**
+
+1. Deploy `web/` to Vercel with **no environment variables** (default API base is `http://127.0.0.1:8787`). `web/vercel.json` sets the build; hash routing needs no rewrites.
+2. A user gets the engine running either with `npm run dev` (or `npx -y -p command-center-agent-mcp command-center`) or simply by **installing the MCP (`command-center-agent-mcp`) in any agent** — it auto-starts the engine with data in `~/.command-center`.
+3. When the user opens the Vercel URL, the page probes `http://127.0.0.1:8787/api/local-session`:
+   - engine running → the dashboard connects automatically and shows their workspace;
+   - engine not running → a proper home page explains the one command to start it, retries every 2.5s, and opens the dashboard by itself as soon as the engine is up.
+4. The local engine also serves its own branded page at `http://127.0.0.1:8787/` and the built dashboard at `/app/` — so it works fully offline with no Vercel at all.
+
+Security details:
+
+- `/api/local-session` returns the local token only when **both** hold: the TCP connection comes from this machine (loopback `127.0.0.1` / `::1` — requests arriving on the LAN address get `403`), and the `Origin` is allowed: `http://localhost:*`, `http://127.0.0.1:*`, `https://*.vercel.app`, and any origins in `DASHBOARD_ORIGIN`. Other origins get `403` with no token. Requests without an `Origin` header (curl, the local `/app` page) are allowed from loopback only.
+- The engine binds `0.0.0.0` so the paired phone page can reach it over Wi-Fi. Everything else on the LAN requires the workspace token or (for `/api/phone/*`) a phone token issued by a one-time pairing code; the phone page itself contains no data until paired.
+- **Local Network Access prompt (Chrome 142+ / tested on Chrome 159):** the first time the HTTPS dashboard calls `http://127.0.0.1:8787`, Chrome asks *"…wants to access devices on your local network"*. Click **Allow** — the page then connects automatically (verified on the live Vercel deployment). If you clicked Block, open the site settings (icon left of the address bar) → **Local network access** → Allow, then **Retry now**; the waiting page shows this hint. The local `/app/` dashboard never needs the prompt.
+- CORS answers the Private Network Access preflight (`Access-Control-Request-Private-Network` → `Access-Control-Allow-Private-Network: true`).
+- If you use a custom dashboard domain, start the engine with `DASHBOARD_ORIGIN=https://your-domain.example`. If the hosted page gets blocked, it tells you this exact hint.
+- Use `?api=http://host:port` (persisted in localStorage as `cc_api`) to target another self-hosted engine. For a fixed API base at build time set `VITE_API_URL`; the token-paste form appears under "Already have a workspace token?" on the home page.
+
+---
+
+## What the dashboard gives you
+
+| View | What it shows |
+| --- | --- |
+| **Connect home** (no engine / no token) | Branded landing: one command to start the local engine (copy button), live probe status ("Waiting for local engine…"), auto-connects when it appears, feature highlights, and a collapsed token form for self-hosted/cloud engines. |
+| **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 KPIs (projects, claimed, verified, needs attention, active sessions), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, project cards, "Agents now" live sessions, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
+| **Progresses** | Overall weighted bar plus a card per project sorted active → planning → complete: large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
+| **Agents** | Session KPIs (live, working, rate limited, idle/waiting), rate-limit banner, every live session card with agent, project, task, note, heartbeat/start times, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. Also explains the five session tools. |
+| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip**, completion ring, per-project trend chart, goals with tasks/acceptance/evidence/owner/estimates/dependency chips and **Mark verified** (evidence-checked), **Cancel task**, **task-mix bar chart** with hover details, activity timeline, Export plan JSON. |
+| **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
+| **Activity** | Cross-project event table (time, type, project, detail, actor), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
+| **Connect agents** | One-paste setup prompt + manual setup: endpoint/token, task prompt per project, harness tabs (Claude Code, OpenCode, any remote MCP, local stdio bridge), loop steps, enforced rules, **20 tools**. |
+| **Top bar / sidebar** | Project **and task** search (`Ctrl K`, debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
+
+Motion is deliberate: view/card enter transitions, chart line draw-in, bars growing from the baseline, animated rate-limit pulse, hover tooltips on every chart and bar (line chart, activity bars, task-mix bars, segmented progress bars), and a `prefers-reduced-motion` opt-out. No decorative noise.
+
+More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png`
+
+---
+
+## One-paste agent setup for any agent (including future ones)
+
+Copy the **agent setup prompt** from the empty-workspace hero, the Overview "Hand off to an agent" strip, the top-bar **Copy agent prompt** chip, or the Connect agents page, then paste it into Claude Code, OpenCode, Codex, Cursor, or any future agent as its first message.
+
+![Setup home](docs/setup.png)
+
+The prompt is generated live from workspace state and contains:
+
+1. **Context** — Command Center is the source of truth; the platform computes percentages.
+2. **Persistent setup** — preferred: installs the local stdio MCP `command-center-agent-mcp` (auto-starts the engine, reads the token, manages the session). Fallback that works right now with no install: registers a remote Streamable HTTP MCP server `command-center` (Claude Code command, OpenCode JSON, generic HTTP config, adapt to any format). If a restart is needed, continue this session via step 2.
+3. **Plain-HTTP fallback** — exact JSON-RPC `tools/list` / `tools/call` examples, so agents without MCP (or with future protocols) can use every tool.
+4. **Attach & start** — `list_projects` → `create_project` if nothing fits (including empty workspaces) → `get_project` → explore repo and `submit_plan`, or follow `nextStep` (`start_task` → work → `complete_task` with evidence) → report when complete.
+5. **Parallel sessions** — `register_session` at start, `heartbeat_session` while working, `list_sessions` before picking a task, `report_rate_limit` with reset time/window when a quota pauses work, `heartbeat_session status=working` on resume, `end_session` at the end.
+6. **Rules** — no self-reported percentages, real evidence required, blocked reasons, user-only permission resolution (`request_permission` → `wait_for_decision` / `check_decision`), accurate rate-limit reporting.
+
+The prompt contains the workspace token — the UI warns to treat it like a password.
+
+---
+
+## Sessions, parallel agents and rate limits
+
+Every agent session registers itself over MCP. The engine stores sessions in `agent_sessions` and exposes them to every agent and to the UI:
+
+| Tool | What it does |
+| --- | --- |
+| `register_session` | `{ agent, project?, taskId?, note? }` → returns `sessionId`, status `working` |
+| `heartbeat_session` | `{ sessionId, status?, project?, taskId?, note?, rateLimitResetAt?, rateLimitWindow? }`; statuses `working / idle / waiting / rate_limited / stopped`. Sending `working` clears rate-limit fields; `stopped` ends the session. |
+| `report_rate_limit` | `{ sessionId?, project?, agent?, resetAt?, retryAfterMinutes?, window?, message? }` → marks the session `rate_limited`, stores the reset time + quota window, adds a `rate_limit` event to the project activity feed |
+| `end_session` | `{ sessionId, summary? }` → status `stopped` with a final note |
+| `list_sessions` | `{ project?, includeStopped? }` → sessions + summary; also included in every `get_project` result as `sessions` |
+
+UI rules:
+
+- A session is **stale** when its last heartbeat is older than 5 minutes (shown with a hint, not hidden).
+- A rate-limited session shows **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** on the Agents page, Project page, Progresses page and Overview banner. When the reset time passes without a heartbeat the UI says the window has reset and is waiting for the agent to resume; a `heartbeat_session` with status `working` clears the pause everywhere.
+- Rate limits, reset times and quota windows (`5-hour window`, `24-hour window`, …) are **reported by the agent** when it hits one — the engine cannot observe provider quotas directly. The prompt tells agents to report accurately and never invent reset times.
+- Stale/stopped sessions never count as live; `get_project` exposes active sessions so one agent can see what parallel sessions are doing before picking a task.
+- Every session view also carries the **goal title** and task title it is working on, so the dashboard and the phone can show "goal › task" per agent.
+
+---
+
+## Phone companion (pair once, approve from the phone)
+
+![Phone companion](docs/phone.png)
+
+Click **Pair phone** in the dashboard top bar. The engine shows a 6-character single-use code (valid 10 minutes) and `http://<your-computer-LAN-IP>:8787/phone?code=...` links for the Wi-Fi network you are on. Open the link on the phone (same Wi-Fi) — the code is filled in automatically — and tap **Enable alerts**.
+
+![Pair phone](docs/phone-pair.png)
+
+- **Live view**: overall %, claimed vs verified, progress per project, agents and what each is working on, pending approvals, rate-limit banners, latest activity. Refreshes every 2.5 s against your own engine.
+- **Approve from the phone**: permission / decision / question cards become buttons (Approve, Deny, Send answer). The agent that called `request_permission` and then `wait_for_decision` gets the answer **the moment you tap** and continues.
+- **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. System notifications are used too when the browser grants them.
+- **Add to Home Screen**: the phone page ships a web manifest (`/phone.webmanifest`), icons (192/512 + maskable) and an Apple touch icon, plus an **Install app** button that appears when the browser offers installation. From Chrome's menu choose *Add to Home screen / Install app*. Full standalone install needs a secure context (HTTPS or `localhost`); over plain LAN HTTP Chrome adds a home-screen shortcut with the same icon instead.
+- **Private & local**: the phone page (`web/public/phone.html`, served at `/phone` by the engine) talks only to the engine on your computer over your Wi-Fi. Vercel never sees your phone or your data. Pairing tokens live in engine memory (a restart un-pairs phones; create a new code). Plain-HTTP pages cannot use Web Push, so keep the page open (or added to the home screen) to keep receiving alerts.
+- **Locked down**: `/api/local-session` (which hands out the workspace token) now answers only loopback connections — a request arriving over the LAN address gets `403`. Phone endpoints require the phone token (`x-phone-token`) issued by the one-time pairing code.
+
+---
+
+## How progress works (and why agents can't inflate it)
+
+1. A project starts in **planning** with only a brief.
+2. An agent calls `get_project`, reads the brief, then `submit_plan` with goals and weighted tasks (description, acceptance criteria, weight, rough estimate). The plan locks once work starts; later work is `add_task`.
+3. Task states: `todo → in_progress → blocked / done`. `done` requires a summary and **at least one evidence item**. `reopen_task` sends work back to `todo`.
+4. `percent` = weighted `done + verified` ÷ total active weight; `verifiedPercent` = weighted `verified` ÷ total. `cancelled` is excluded. **No tool accepts a percentage.**
+5. Project status is derived: `planning` / `active` / `complete`. Never set by an agent.
+6. Every progress-changing action writes a **snapshot** (`progress_snapshots`); trend charts come from those snapshots (portfolio-wide on Overview, per project on the Project page).
+7. `verify_task` (reviewer agent) or **Mark verified** (human) promotes claimed → verified. Evidence is a pointer until a human or local verifier checks it — claimed and verified stay separate for that reason.
+8. **Evidence checks (local engine):** when the project has a `repoPath`, a human **Mark verified** first runs `verifyEvidence()` (`src/core/verify.ts`): `commit` evidence must resolve with `git cat-file -e <hash>^{commit}` in that repo, `file` evidence must exist inside the repo (traversal rejected), `test`/`url`/`note` evidence is marked skipped (never executed). Any failing check returns `409` with per-item results; `force: true` overrides with a note.
+9. **Task dependencies:** plan tasks may carry a `key` and `dependsOn: [keys]`. The server rejects unknown keys, self-references and cycles; dependent tasks stay out of `nextActions` and `start_task` refuses with a 409 until prerequisites are done/verified/cancelled.
+10. **Migrations & transactions:** schema changes run through `MIGRATIONS` in `src/store/schema.ts` with a `schema_migrations` table (idempotent; legacy DBs upgrade in place). Multi-step writes (`submit_plan`, `start_task`, `complete_task`, `verify_task`, `reopen_task`, `cancel_task`, `deleteProject`) are wrapped in `store.transaction()` — real `BEGIN / COMMIT / ROLLBACK` on SQLite.
+
+---
+
+## MCP tools (20)
+
+`list_projects`, `create_project`, `get_project`, `get_progress`, `submit_plan`, `add_task`, `start_task`, `complete_task`, `verify_task`, `block_task`, `reopen_task`, `post_update`, `request_permission`, `check_decision`, `wait_for_decision`, `register_session`, `heartbeat_session`, `report_rate_limit`, `end_session`, `list_sessions`.
+
+Notes: `create_project` accepts optional `repoPath` (absolute local repo path for evidence checks); `submit_plan` tasks accept optional `key` + `dependsOn`; `wait_for_decision` long-polls a permission for up to 120 s and returns the moment the user answers on the dashboard or phone; there are 20 tools and a contract test asserts the agent setup prompt names every one of them.
+
+Endpoint: `POST <engine>/mcp`, `Authorization: Bearer <workspace token>`, `Content-Type: application/json`. Stateless Streamable HTTP MCP with JSON responses; `GET /mcp` returns 405 (no SSE stream). The `initialize` response carries instructions covering the whole workflow including sessions and rate limits.
+
+**Harness config examples** (the Connect agents page generates these with your URL/token):
+
+```bash
+# Claude Code
+claude mcp add --transport http command-center http://127.0.0.1:8787/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+```json
+// OpenCode — opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "command-center": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": { "Authorization": "Bearer <token>" },
+      "enabled": true
+    }
+  }
+}
+```
+
+For stdio-only harnesses: `npm run build:bridge` then register `node dist/bridge.mjs` with `CC_URL` and `CC_TOKEN` in its environment (run it directly, not via `npm run`, whose banner corrupts stdio).
+
+---
+
+## Publishing (npm package + Vercel dashboard)
+
+Everything is built and packed; only the account credentials are needed to publish.
+
+> Naming: the original name `command-center-mcp` is already used on npm by an unrelated package (v0.11.0), so this package is published as **`command-center-agent-mcp`**. The stdio MCP bin matches the package name (`npx -y command-center-agent-mcp`); the engine bin is `command-center`.
+
+**npm (`command-center-agent-mcp`)** — needs an npm account/token that may publish the package:
+
+```bash
+npm login                           # or: npm config set //registry.npmjs.org/:_authToken=...
+npm publish --access public         # prepack builds web/ + dist/mcp.mjs + dist/local.mjs
+```
+
+The tarball contains `dist/mcp.mjs` (bin `command-center-agent-mcp`), `dist/local.mjs` (bin `command-center`), `dist/bridge.mjs`, the built dashboard (`web/dist`, including `phone.html`), README and LICENSE. After publishing, agents install the MCP with `npx -y command-center-agent-mcp`, and the engine can be started directly with `npx -y -p command-center-agent-mcp command-center`.
+
+**Vercel (`web/`)** — needs a Vercel account/token linked to the project:
+
+```bash
+cd web
+npx vercel --prod                   # or connect the repo in the Vercel dashboard with Root Directory = web
+```
+
+- No environment variables are required (the dashboard talks to `http://127.0.0.1:8787`).
+- `web/vercel.json` sets `buildCommand`, `outputDirectory`, and security headers (CSP, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy).
+- **Only static dashboard code is deployed.** No API routes, no database, no user data ever go to Vercel.
+- After the first deploy, set `DASHBOARD_ORIGIN=https://your-project.vercel.app` (or `ALLOW_VERCEL_APP=0` plus that origin) on the engine if you want to narrow which website may auto-connect.
+
+---
+
+## REST API
+
+All routes except `/health`, `/api/bootstrap`, and `/api/local-session` require `Authorization: Bearer <workspace token>`.
+
+| Method + path | Purpose |
+| --- | --- |
+| `GET /health` | Liveness |
+| `POST /api/bootstrap` | Create workspace + token (`x-bootstrap-secret`) |
+| `GET /api/local-session` | Local engine only: returns this machine's token/workspace to allowed origins |
+| `GET /api/overview` | Totals (incl. sessions), project summaries, pending decisions, blocked tasks, recent activity, daily activity, portfolio history, sessions payload |
+| `GET /api/progresses` | Progress board: overall totals + per project progress, per-goal progress, sessions, pending counts |
+| `GET /api/sessions` | Session list + summary (`?project=&includeStopped=1`) |
+| `GET /api/projects/:slug` | Full detail + 14-day `history` + project `sessions` |
+| `POST /api/projects` | `{ name, slug?, brief? }` |
+| `GET /api/projects` | Project summaries |
+| `GET /api/activity` | Cross-project events (`?project=slug&limit=200&offset=0`) → `{ events, total, offset, limit, hasMore }` |
+| `GET /api/search` | `?q=` → matching projects + task titles/descriptions (sidebar search) |
+| `GET /api/export` | Full JSON export (workspace, projects, goals, tasks, decisions, sessions, events) |
+| `GET /api/stream` | Server-Sent Events: `revision` events whenever workspace state changes (dashboard auto-refreshes; polling stays as fallback) |
+| `PATCH /api/projects/:slug` | `{ name?, brief?, repoPath? }` — edit project metadata |
+| `DELETE /api/projects/:slug` | Delete a project and all its goals/tasks/snapshots/events/decisions/sessions |
+| `POST /api/projects/:slug/tasks/:taskId/cancel` | Cancel a todo/in-progress/blocked task `{ reason? }` (excluded from progress) |
+| `POST /api/decisions/:id/resolve` | `{ status: approved\|denied\|answered, response? }` |
+| `POST /api/projects/:slug/tasks/:taskId/verify` | Human verification `{ note?, force? }` — with a `repoPath`, evidence is checked first (`409` + `checks` on failure) |
+| `POST /mcp` | MCP JSON-RPC endpoint (20 tools) |
+| `POST /api/phone/pair` | Dashboard only (workspace token): creates a 6-char single-use code (10 min) + LAN URLs |
+| `POST /api/phone/claim` | Phone page: exchanges the code for a phone token (`x-phone-token`) |
+| `GET /api/phone/state` | Phone only: compact state (summary, projects, pending decisions, rate limits, sessions, activity) |
+| `POST /api/phone/decisions/:id/resolve` | Phone only: `{ status, response? }` — same effect as resolving in the dashboard |
+
+---
+
+## Repo layout
+
+```
+src/
+  core/        types, progress math, zod schemas, verify.ts (local-only evidence checks)
+  core/ops/    base.ts, projects.ts (board), tasks.ts (plan/add/start/complete/verify/block/reopen/cancel/update),
+               decisions.ts (request/check/wait/resolve), history.ts, overview.ts, sessions.ts, workspace.ts
+               (search/export/prune) — ops.ts is a barrel re-exporting all of them
+  store/       SqlStore + SqliteDriver (node:sqlite, real transactions), MIGRATIONS + schema_migrations
+  http/        Hono REST app (SSE stream, body limits, PNA/CORS), stateless MCP handler + 20 tools
+  cli/         bridge.ts (raw stdio → remote MCP), mcp.ts (auto-install stdio MCP: engine boot, token, sessions)
+  local.ts     local engine entry (auto workspace, /app static, branded landing, /phone routes, LAN binding)
+  local-page.ts  branded HTML for http://127.0.0.1:8787/
+  phone.ts     phone pairing codes, phone tokens, phone state builder
+web/src/
+  App.tsx      shell, sidebar (project + task search), top bar (Pair phone, Copy prompt), routing, polling + SSE live tick
+  hooks.ts     useContainerWidth (chart sizing), useLiveTick (SSE revision subscription)
+  ErrorBoundary.tsx  recoverable crash screen instead of a blank page
+  views.tsx    barrel re-exporting the page modules below
+  views/       shared.tsx, Overview.tsx, Project.tsx, Progresses.tsx, Agents.tsx, Inbox.tsx, Activity.tsx,
+               Connect.tsx, ConnectHome.tsx, States.tsx
+  charts.tsx   CompletionChart (hover), Ring, StatusBars (hover), ActivityBars (hover), SegmentedProgress (hover)
+  ui.tsx       cards, decision cards, task rows, edit-project modal, copy blocks
+  agentPrompt.ts  universal one-paste setup prompt
+  router.ts / icons.tsx / utils.ts / types.ts / api.ts
+  styles.css   design system + animations
+web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts)
+web/public/phone.webmanifest + phone-icon-*.png  Add to Home Screen manifest and icons
+scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when present)
+tests/            17 unit/integration tests: progress, full loop, create_project, overview/history,
+                  sessions/rate limits, local-session origins, migrations, dependencies,
+                  edit/search/cancel/export/delete/pagination, evidence checks, wait_for_decision,
+                  prompt↔tool contract, stdio MCP wrapper integration
+tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
+                  phone.e2e.mjs (pair, manifest/icons, approval from phone → wait_for_decision, 100% alert),
+                  desktop.e2e.mjs (range selector, task search, cancel task, activity filter, edit/delete
+                  project, evidence pass for file/commit + 409 failure, SSE live refresh), run-all.mjs
+.github/workflows/ci.yml  build + typecheck + unit tests + browser e2e (installs Playwright Chromium) on Node 24
+web/vercel.json   build config + CSP/security headers
+docs/             screenshots
+```
+
+## Known limitations
+
+- **Self-reported sessions & rate limits.** The engine trusts what agents send via `register_session` / `heartbeat_session` / `report_rate_limit`; it cannot read provider quota counters. Stale sessions (>5 min without heartbeat) are flagged.
+- **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
+- **Phone alerts need the page open.** Plain-HTTP LAN pages cannot use Web Push, so the phone shows alerts (chime, vibration, banner, system notification when granted) only while the paired page is open. Phone pairings live in engine memory and are lost when the engine restarts.
+- **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.1.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
+- **One token per workspace.** No per-agent scoped keys or multi-user accounts.
+- **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.
+- **Trend charts use recorded snapshots**; fresh projects show a flat 0% line until their first plan/work. Demo seeding backdates local history for showcase only.
+- **Live updates use SSE push** (`/api/stream` → dashboard refreshes in ~0.3 s); polling (2.5–5 s) stays as a fallback.
+- **`verify_task` over MCP is agent-initiated** — use it for a separate reviewer agent; the dashboard button is the human check.

@@ -1,0 +1,180 @@
+import { IconActivity, IconArrowRight, IconBots, IconClock, IconLayers, IconPlug } from "../icons";
+import { EmptyNote } from "../ui";
+import type { WorkspaceOverview } from "../types";
+import { SESSION_STATUS_LABEL, formatDateTime, resetTimeText, timeAgo } from "../utils";
+import { RateLimitBanner } from "./Overview";
+import { PageHead, Kpi } from "./shared";
+
+export function AgentsView({
+  overview,
+  onOpenProject,
+  onConnect,
+}: {
+  overview: WorkspaceOverview;
+  onOpenProject: (slug: string) => void;
+  onConnect: () => void;
+}) {
+  const { sessions, summary } = overview.sessions;
+  const idleOrWaiting = summary.idle + summary.waiting;
+  return (
+    <>
+      <PageHead
+        title="Agents"
+        sub="Every live MCP session in this workspace — what it is working on, when it last checked in, and whether a rate limit has paused it."
+      >
+        <button className="btn btn-ghost" onClick={onConnect}>
+          <IconPlug size={14} /> Setup guide
+        </button>
+      </PageHead>
+
+      <div className="grid-kpis agents-kpis">
+        <Kpi
+          label="Live sessions"
+          value={String(summary.total)}
+          sub={`${summary.active} active · ${summary.stale} stale check-in`}
+          icon={<IconBots size={16} />}
+          tone="accent"
+        />
+        <Kpi
+          label="Working"
+          value={String(summary.working)}
+          sub="doing work and heartbeating"
+          icon={<IconActivity size={16} />}
+          tone="green"
+        />
+        <Kpi
+          label="Rate limited"
+          value={String(summary.rateLimited)}
+          sub={summary.rateLimited > 0 ? "paused until the window renews" : "nothing paused"}
+          icon={<IconClock size={16} />}
+          tone={summary.rateLimited > 0 ? "amber" : undefined}
+        />
+        <Kpi
+          label="Idle / waiting"
+          value={String(idleOrWaiting)}
+          sub="registered but not actively working"
+          icon={<IconLayers size={16} />}
+        />
+      </div>
+
+      <RateLimitBanner sessions={sessions} onOpenProject={onOpenProject} />
+
+      {sessions.length === 0 ? (
+        <section className="card card-pad">
+          <EmptyNote
+            icon={<IconBots size={18} />}
+            title="No agent sessions yet"
+            text="Agents register themselves when they follow the setup prompt: register_session at the start, heartbeat_session while working, report_rate_limit if a quota pauses them."
+          >
+            <button className="btn btn-ghost" onClick={onConnect} style={{ marginTop: 12 }}>
+              Setup prompt &amp; tools <IconArrowRight size={13} />
+            </button>
+          </EmptyNote>
+        </section>
+      ) : (
+        <div className="session-list">
+          {sessions.map((s) => (
+            <article
+              key={s.id}
+              className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""}`}
+            >
+              <div className="sess-main">
+                <div className="sess-head">
+                  <span className={`sess-dot sess-dot-${s.status}`} />
+                  <h3>{s.agent}</h3>
+                  <span className={`sess-pill sess-pill-${s.status}`}>
+                    {SESSION_STATUS_LABEL[s.status]}
+                  </span>
+                  {s.project ? (
+                    <button
+                      type="button"
+                      className="sess-project"
+                      onClick={() => onOpenProject(s.project!.slug)}
+                    >
+                      {s.project.name} <IconArrowRight size={11} />
+                    </button>
+                  ) : (
+                    <span className="sess-project muted">No project</span>
+                  )}
+                  {s.isStale && <span className="sess-stale">check-in stale</span>}
+                </div>
+                <p className="sess-task">
+                  {s.taskTitle ? (
+                    <>
+                      Working on <b>{s.taskTitle}</b>
+                      {s.goalTitle && <span className="sess-goal"> · goal: {s.goalTitle}</span>}
+                    </>
+                  ) : s.status === "rate_limited" ? (
+                    "Paused by rate limit"
+                  ) : (
+                    "No task selected"
+                  )}
+                </p>
+                {s.statusMessage && <p className="sess-note">{s.statusMessage}</p>}
+                {s.status === "rate_limited" && (
+                  <div className="sess-rl">
+                    <IconClock size={15} />
+                    <div>
+                      <strong>
+                        {s.rateLimitExpired
+                          ? "Rate-limit window has reset — waiting for the agent to resume and heartbeat."
+                          : `Progress has stopped because of rate limiting. Resumes ${resetTimeText(s.rateLimitUntil)}.`}
+                      </strong>
+                      <span>
+                        {s.rateLimitWindow ? `${s.rateLimitWindow} · ` : ""}
+                        This page updates automatically once the agent resumes and sends a heartbeat with
+                        status “working”.
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="sess-side">
+                <span className="sess-seen" title={formatDateTime(s.lastSeenAt)}>
+                  heartbeat {timeAgo(s.lastSeenAt)}
+                </span>
+                <span className="sess-started" title={formatDateTime(s.startedAt)}>
+                  started {timeAgo(s.startedAt)}
+                </span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <section className="card card-pad agents-help">
+        <div className="card-head card-head-tight">
+          <div>
+            <h2 className="card-title">How sessions show up here</h2>
+            <p className="card-sub">
+              Built into the one-paste setup prompt — any MCP agent (or plain HTTP client) can use
+              these five tools.
+            </p>
+          </div>
+        </div>
+        <div className="agents-help-grid">
+          <div>
+            <code>register_session</code>
+            <p>Starts a session with agent name, project and current task. Returns a sessionId.</p>
+          </div>
+          <div>
+            <code>heartbeat_session</code>
+            <p>Keeps the session live and updates status: working, idle, waiting or rate_limited.</p>
+          </div>
+          <div>
+            <code>report_rate_limit</code>
+            <p>Marks the session paused, with reset time, quota window and a message for the user.</p>
+          </div>
+          <div>
+            <code>list_sessions</code>
+            <p>Lets every agent see what other parallel sessions are doing before picking a task.</p>
+          </div>
+          <div>
+            <code>end_session</code>
+            <p>Closes the session with a short summary when the agent stops.</p>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}

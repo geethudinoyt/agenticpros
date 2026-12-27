@@ -1,0 +1,908 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { computeProgress, deriveProjectStatus } from "../src/core/progress.ts";
+import type { Task } from "../src/core/types.ts";
+import { createApp } from "../src/http/app.ts";
+import { createWorkspace } from "../src/core/ops.ts";
+import { MIGRATIONS } from "../src/store/schema.ts";
+import { SqliteDriver } from "../src/store/sqlite-driver.ts";
+import { SqlStore } from "../src/store/sql-store.ts";
+
+function task(partial: Partial<Task> & { id: string; weight?: number; status?: Task["status"] }): Task {
+  return {
+    projectId: "p",
+    goalId: null,
+    title: partial.id,
+    description: "",
+    acceptance: [] as string[],
+    dependsOn: [] as string[],
+    weight: 1,
+    estimate: "",
+    status: "todo",
+    owner: "",
+    evidence: [],
+    note: "",
+    position: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: null,
+    ...partial,
+  };
+}
+
+test("progress is weighted and separates claimed from verified", () => {
+  const tasks = [
+    task({ id: "a", weight: 1, status: "verified" }),
+    task({ id: "b", weight: 2, status: "done" }),
+    task({ id: "c", weight: 3, status: "in_progress" }),
+    task({ id: "d", weight: 4, status: "todo" }),
+    task({ id: "e", weight: 10, status: "cancelled" }),
+  ];
+  const p = computeProgress(tasks);
+  assert.equal(p.totalWeight, 10);
+  assert.equal(p.completedWeight, 3);
+  assert.equal(p.percent, 30);
+  assert.equal(p.verifiedPercent, 10);
+  assert.equal(p.remaining, 2);
+  assert.equal(p.counts.verified, 1);
+  assert.equal(p.counts.cancelled, 1);
+  assert.equal(p.complete, false);
+});
+
+test("progress handles empty and complete projects", () => {
+  assert.deepEqual(
+    { percent: computeProgress([]).percent, complete: computeProgress([]).complete },
+    { percent: 0, complete: false },
+  );
+  assert.equal(deriveProjectStatus([]), "planning");
+  const done = [task({ id: "a", status: "done" }), task({ id: "b", status: "verified" })];
+  const p = computeProgress(done);
+  assert.equal(p.percent, 100);
+  assert.equal(p.verifiedPercent, 50);
+  assert.equal(p.complete, true);
+  assert.equal(deriveProjectStatus(done), "complete");
+});
+
+let driver: SqliteDriver;
+let app: ReturnType<typeof createApp>;
+let token: string;
+
+beforeEach(async () => {
+  driver = new SqliteDriver(":memory:");
+  const store = new SqlStore(driver);
+  await store.migrate();
+  app = createApp({ store, bootstrapSecret: "test-secret" });
+  const res = await app.request("/api/bootstrap", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-bootstrap-secret": "test-secret" },
+    body: JSON.stringify({ name: "Test workspace" }),
+  });
+  assert.equal(res.status, 201);
+  token = ((await res.json()) as { token: string }).token;
+  assert.match(token, /^cc_[0-9a-f]{48}$/);
+});
+
+afterEach(() => {
+  driver.close();
+});
+
+async function api(method: string, path: string, body?: unknown) {
+  return app.request(path, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+let rpcId = 0;
+
+async function rpc(method: string, params?: unknown) {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+async function tool(name: string, args: Record<string, unknown> = {}) {
+  const res = await rpc("tools/call", { name, arguments: args });
+  assert.equal(res.status, 200);
+  const result = res.body.result;
+  assert.ok(result, `tool ${name} returned no result: ${JSON.stringify(res.body)}`);
+  return {
+    isError: result.isError === true,
+    text: result.content[0].text as string,
+    data: result.isError ? null : JSON.parse(result.content[0].text),
+  };
+}
+
+test("auth is enforced", async () => {
+  const noAuth = await app.request("/api/projects");
+  assert.equal(noAuth.status, 401);
+  const badBootstrap = await app.request("/api/bootstrap", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-bootstrap-secret": "wrong" },
+    body: JSON.stringify({ name: "x" }),
+  });
+  assert.equal(badBootstrap.status, 403);
+  const mcpNoAuth = await app.request("/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+  });
+  assert.equal(mcpNoAuth.status, 401);
+});
+
+test("MCP handshake exposes tools and instructions", async () => {
+  const init = await rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1" },
+  });
+  assert.equal(init.body.result.serverInfo.name, "command-center");
+  assert.match(init.body.result.instructions, /computed|compute/i);
+  assert.ok(init.body.result.capabilities.tools);
+
+  const list = await rpc("tools/list");
+  const names = list.body.result.tools.map((t: { name: string }) => t.name);
+  for (const expected of [
+    "get_project",
+    "submit_plan",
+    "start_task",
+    "complete_task",
+    "verify_task",
+    "block_task",
+    "request_permission",
+    "check_decision",
+    "list_projects",
+    "get_progress",
+  ]) {
+    assert.ok(names.includes(expected), `missing tool ${expected}`);
+  }
+  const submit = list.body.result.tools.find((t: { name: string }) => t.name === "submit_plan");
+  assert.ok(submit.inputSchema.properties.goals);
+  assert.equal(submit.inputSchema.$schema, undefined);
+
+  // notification gets no body
+  const notif = await app.request("/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+  });
+  assert.equal(notif.status, 202);
+
+  const unknown = await rpc("tools/call", { name: "nope", arguments: {} });
+  assert.equal(unknown.body.error.code, -32602);
+});
+
+test("full agent loop: plan, work, evidence, permission, verification", async () => {
+  const created = await api("POST", "/api/projects", {
+    name: "TaskFlow",
+    brief: "Team task manager. Users can sign up, create projects, and drag tasks across a board.",
+  });
+  assert.equal(created.status, 201);
+  const project = ((await created.json()) as any).project;
+  assert.equal(project.slug, "taskflow");
+  assert.equal(project.status, "planning");
+
+  // Agent reads project
+  const before = await tool("get_project", {});
+  assert.equal(before.data.project.status, "planning");
+  assert.match(before.data.nextStep, /submit_plan/);
+
+  // Invalid plan: unknown goal key
+  const badPlan = await tool("submit_plan", {
+    goals: [{ key: "auth", title: "Authentication" }],
+    tasks: [{ title: "Build login", goal: "nope" }],
+  });
+  assert.equal(badPlan.isError, true);
+  assert.match(badPlan.text, /unknown goal/);
+
+  // Valid plan: 2 goals, 4 tasks, weights 1+2+3+2 = 8
+  const planResult = await tool("submit_plan", {
+    goals: [
+      { key: "auth", title: "Authentication", description: "Sign up, login, sessions" },
+      { key: "board", title: "Task board", description: "Projects and drag-and-drop board" },
+    ],
+    tasks: [
+      { title: "Scaffold app", goal: "auth", weight: 1, acceptance: ["App boots", "Lint passes"] },
+      { title: "Implement login + sessions", goal: "auth", weight: 2, acceptance: ["Login works"], estimate: "2h" },
+      { title: "Build task board UI", goal: "board", weight: 3, acceptance: ["Drag and drop persists"], estimate: "4h" },
+      { title: "Deploy to staging", goal: "board", weight: 2, acceptance: ["Health check passes"] },
+    ],
+  });
+  assert.equal(planResult.isError, false, planResult.text);
+  assert.equal(planResult.data.progress.percent, 0);
+  assert.equal(planResult.data.progress.totalWeight, 8);
+  const [t1, t2, t3, t4] = planResult.data.tasks;
+
+  // Plan is locked once work starts
+  await tool("start_task", { taskId: t1.id });
+  const relock = await tool("submit_plan", {
+    goals: [{ key: "auth", title: "Authentication" }],
+    tasks: [{ title: "New plan", goal: "auth" }],
+  });
+  assert.equal(relock.isError, true);
+  assert.match(relock.text, /locked/);
+
+  // Completing without evidence is rejected by schema
+  const noEvidence = await tool("complete_task", { taskId: t1.id, summary: "done" });
+  assert.equal(noEvidence.isError, true);
+
+  // Complete t1 with evidence -> 1/8 = 12.5%
+  const done1 = await tool("complete_task", {
+    taskId: t1.id,
+    summary: "Scaffolded Next.js app, lint passes",
+    evidence: [{ type: "commit", ref: "a1b2c3d" }, { type: "test", ref: "npm run lint" }],
+  });
+  assert.equal(done1.isError, false, done1.text);
+  assert.equal(done1.data.progress.percent, 12.5);
+  assert.equal(done1.data.progress.verifiedPercent, 0);
+
+  // Cannot verify a task that is not done
+  const earlyVerify = await tool("verify_task", { taskId: t2.id });
+  assert.equal(earlyVerify.isError, true);
+
+  // Verify t1 as agent -> verified 12.5%
+  const verified1 = await tool("verify_task", { taskId: t1.id, note: "lint output checked" });
+  assert.equal(verified1.isError, false, verified1.text);
+  assert.equal(verified1.data.progress.verifiedPercent, 12.5);
+
+  // Block t2
+  const blocked = await tool("block_task", { taskId: t2.id, reason: "Waiting for OAuth credentials" });
+  assert.equal(blocked.data.task.status, "blocked");
+  assert.equal(blocked.data.progress.counts.blocked, 1);
+
+  // Start disallowed while blocked
+  const startBlocked = await tool("start_task", { taskId: t2.id });
+  assert.equal(startBlocked.isError, true);
+
+  // Permission flow
+  const perm = await tool("request_permission", {
+    prompt: "Allow creating a Stripe test account for billing?",
+    taskId: t2.id,
+  });
+  assert.equal(perm.isError, false, perm.text);
+  const decisionId = perm.data.id as string;
+  const pending = await tool("check_decision", { decisionId });
+  assert.equal(pending.data.status, "pending");
+
+  // User resolves it on the dashboard
+  const resolved = await api("POST", `/api/decisions/${decisionId}/resolve`, {
+    status: "approved",
+    response: "Use Stripe test mode only",
+  });
+  assert.equal(resolved.status, 200);
+  const answer = await tool("check_decision", { decisionId });
+  assert.equal(answer.data.status, "approved");
+  assert.equal(answer.data.response, "Use Stripe test mode only");
+
+  // Double-resolve is rejected
+  const again = await api("POST", `/api/decisions/${decisionId}/resolve`, { status: "denied" });
+  assert.equal(again.status, 409);
+
+  // Reopen blocked task, then complete t3 via REST user verification path
+  const reopened = await tool("reopen_task", { taskId: t2.id, reason: "Credentials received" });
+  assert.equal(reopened.data.task.status, "todo");
+
+  await tool("start_task", { taskId: t3.id });
+  const done3 = await tool("complete_task", {
+    taskId: t3.id,
+    summary: "Board UI with drag and drop",
+    evidence: [{ type: "commit", ref: "d4e5f6a" }, { type: "url", ref: "https://staging.example.com/board" }],
+  });
+  assert.equal(done3.data.progress.percent, 50); // 1 + 3 = 4 of 8
+  const userVerify = await api("POST", `/api/projects/taskflow/tasks/${t3.id}/verify`, {
+    note: "Checked on staging",
+  });
+  assert.equal(userVerify.status, 200);
+  const afterVerify = await userVerify.json() as any;
+  assert.equal(afterVerify.progress.verifiedPercent, 50); // 1 + 3 verified of 8
+
+  // Dashboard detail
+  const detailRes = await api("GET", "/api/projects/taskflow");
+  const detail = (await detailRes.json()) as any;
+  assert.equal(detail.project.status, "active");
+  assert.equal(detail.goals.length, 2);
+  assert.equal(detail.progress.percent, 50);
+  assert.equal(detail.pendingDecisions.length, 0);
+  assert.equal(detail.goals[0].progress.percent, 33.3); // t1 verified (1) / t1+t2 (1+2)
+  assert.ok(detail.events.length > 5);
+  assert.ok(detail.events.some((e: any) => e.type === "decision_resolved"));
+
+  // Add a task discovered mid-flight
+  const added = await tool("add_task", {
+    title: "Write README",
+    goal: planResult.data.goals[1].id,
+    weight: 1,
+    acceptance: ["Setup instructions included"],
+  });
+  assert.equal(added.isError, false, added.text);
+  assert.equal(added.data.progress.totalWeight, 9);
+
+  // Summary list
+  const listRes = await api("GET", "/api/projects");
+  const list = (await listRes.json()) as any;
+  assert.equal(list.projects.length, 1);
+  assert.equal(list.projects[0].progress.percent, 44.4); // 4 of 9
+});
+
+test("project status becomes complete and slugs stay unique", async () => {
+  await api("POST", "/api/projects", { name: "Demo App" });
+  const dup = await api("POST", "/api/projects", { name: "Demo App" });
+  const dupProject = ((await dup.json()) as any).project;
+  assert.equal(dupProject.slug, "demo-app-2");
+
+  const plan = await tool("submit_plan", {
+    project: "demo-app",
+    goals: [{ key: "g", title: "Ship it" }],
+    tasks: [{ title: "Only task", goal: "g", weight: 2 }],
+  });
+  const taskId = plan.data.tasks[0].id;
+  await tool("start_task", { project: "demo-app", taskId });
+  const done = await tool("complete_task", {
+    project: "demo-app",
+    taskId,
+    summary: "Done",
+    evidence: [{ type: "note", ref: "test note" }],
+  });
+  assert.equal(done.data.projectStatus, "complete");
+  assert.equal(done.data.progress.percent, 100);
+
+  const detail = (await (await api("GET", "/api/projects/demo-app")).json()) as any;
+  assert.equal(detail.project.status, "complete");
+
+  // Multiple projects require explicit project argument
+  const ambiguous = await tool("get_project", {});
+  assert.equal(ambiguous.isError, true);
+  assert.match(ambiguous.text, /Multiple projects/);
+});
+
+test("an agent can create a project over MCP from an empty workspace", async () => {
+  const emptyList = await tool("list_projects");
+  assert.equal(emptyList.data.projects.length, 0);
+  assert.match(emptyList.data.hint, /create_project/);
+
+  const noProjects = await tool("get_project", {});
+  assert.equal(noProjects.isError, true);
+  assert.match(noProjects.text, /create_project/);
+
+  const created = await tool("create_project", {
+    name: "Fresh App",
+    slug: "fresh-app",
+    brief: "A brand new app built from the repo. Definition of done: deployed.",
+  });
+  assert.equal(created.isError, false, created.text);
+  assert.equal(created.data.project.slug, "fresh-app");
+  assert.equal(created.data.project.status, "planning");
+  assert.match(created.data.nextStep, /submit_plan/);
+
+  // Duplicate slug is rejected through the same error path
+  const dup = await tool("create_project", { name: "Fresh App", slug: "fresh-app", brief: "" });
+  assert.equal(dup.isError, true);
+  assert.match(dup.text, /already in use/);
+
+  // The new project is visible immediately and can be planned
+  const gp = await tool("get_project", {});
+  assert.equal(gp.data.project.name, "Fresh App");
+  assert.equal(gp.data.project.status, "planning");
+  assert.match(gp.data.nextStep, /submit_plan/);
+
+  const plan = await tool("submit_plan", {
+    goals: [{ key: "core", title: "Core" }],
+    tasks: [{ title: "First task", goal: "core", weight: 1 }],
+  });
+  assert.equal(plan.isError, false, plan.text);
+  assert.equal(plan.data.project, "fresh-app");
+  assert.equal(plan.data.status, "active");
+
+  const list = await tool("list_projects");
+  assert.equal(list.data.projects.length, 1);
+  assert.equal(list.data.projects[0].slug, "fresh-app");
+});
+
+test("overview, activity feed and progress history", async () => {
+  await api("POST", "/api/projects", { name: "Alpha", brief: "First" });
+  const plan = await tool("submit_plan", {
+    project: "alpha",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { title: "Task one", goal: "g", weight: 1 },
+      { title: "Task two", goal: "g", weight: 3 },
+    ],
+  });
+  const [a, b] = plan.data.tasks;
+  await tool("start_task", { project: "alpha", taskId: a.id });
+  await tool("complete_task", {
+    project: "alpha",
+    taskId: a.id,
+    summary: "did one",
+    evidence: [{ type: "commit", ref: "abc" }],
+  });
+  await tool("block_task", { project: "alpha", taskId: b.id, reason: "waiting on API key" });
+  await tool("request_permission", {
+    project: "alpha",
+    prompt: "Allow provisioning key?",
+    taskId: b.id,
+  });
+
+  await api("POST", "/api/projects", { name: "Beta", brief: "Second" });
+  await tool("submit_plan", {
+    project: "beta",
+    goals: [{ key: "g", title: "Beta goal" }],
+    tasks: [{ title: "Beta task", goal: "g", weight: 2 }],
+  });
+
+  const ovRes = await api("GET", "/api/overview");
+  assert.equal(ovRes.status, 200);
+  const ov = (await ovRes.json()) as any;
+  assert.equal(ov.workspace.name, "Test workspace");
+  assert.equal(ov.totals.projects, 2);
+  assert.equal(ov.totals.active, 2);
+  assert.equal(ov.totals.totalWeight, 6);
+  assert.equal(ov.totals.completedWeight, 1);
+  assert.equal(ov.totals.percent, 16.7);
+  assert.equal(ov.totals.verifiedPercent, 0);
+  assert.equal(ov.totals.pendingDecisions, 1);
+  assert.equal(ov.totals.blockedTasks, 1);
+  assert.equal(ov.pendingDecisions.length, 1);
+  assert.equal(ov.pendingDecisions[0].project.slug, "alpha");
+  assert.equal(ov.blockedTasks[0].title, "Task two");
+  assert.ok(ov.recentActivity.length >= 4);
+  assert.ok(ov.recentActivity.some((e: any) => e.project.slug === "beta"));
+  assert.equal(ov.activityByDay.length, 14);
+  assert.equal(ov.activityByDay[13].total >= 4, true);
+  assert.ok(ov.history.length >= 2);
+  assert.equal(ov.history[ov.history.length - 1].percent, 16.7);
+
+  // Project detail includes its own history
+  const detail = (await (await api("GET", "/api/projects/alpha")).json()) as any;
+  assert.ok(Array.isArray(detail.history));
+  assert.equal(detail.history[detail.history.length - 1].percent, 25); // 1 of 4
+  assert.ok(detail.history.length >= 2);
+
+  // Verification moves the verified line in history without changing claimed %
+  await api("POST", `/api/projects/alpha/tasks/${a.id}/verify`, { note: "looked" });
+  const detail2 = (await (await api("GET", "/api/projects/alpha")).json()) as any;
+  assert.equal(detail2.history[detail2.history.length - 1].percent, 25);
+  assert.equal(detail2.history[detail2.history.length - 1].verifiedPercent, 25);
+
+  // Activity feed across projects, filterable by project, with task titles
+  const actAll = (await (await api("GET", "/api/activity")).json()) as any;
+  assert.ok(actAll.events.length >= 6);
+  assert.ok(
+    actAll.events.some(
+      (e: any) => e.project.slug === "alpha" && e.taskTitle === "Task two" && e.type === "task_blocked",
+    ),
+  );
+  const actBeta = (await (await api("GET", "/api/activity?project=beta")).json()) as any;
+  assert.ok(actBeta.events.length >= 1);
+  assert.ok(actBeta.events.every((e: any) => e.project.slug === "beta"));
+  const limited = (await (await api("GET", "/api/activity?limit=2")).json()) as any;
+  assert.equal(limited.events.length, 2);
+});
+
+test("agent sessions, rate limits and the progress board", async () => {
+  await api("POST", "/api/projects", { name: "Session App" });
+  const plan = await tool("submit_plan", {
+    project: "session-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { title: "Task A", goal: "g", weight: 1 },
+      { title: "Task B", goal: "g", weight: 1 },
+    ],
+  });
+  const [ta, tb] = plan.data.tasks;
+
+  const reg = await tool("register_session", {
+    agent: "TestClaw / model-x",
+    project: "session-app",
+    taskId: ta.id,
+    note: "Working on A",
+  });
+  assert.equal(reg.isError, false, reg.text);
+  const sid = reg.data.id as string;
+  assert.equal(reg.data.status, "working");
+  assert.equal(reg.data.taskTitle, "Task A");
+
+  const reg2 = await tool("register_session", {
+    agent: "OtherBot",
+    project: "session-app",
+    taskId: tb.id,
+  });
+  assert.equal(reg2.isError, false, reg2.text);
+
+  const list = await tool("list_sessions", { project: "session-app" });
+  assert.equal(list.data.summary.total, 2);
+  assert.equal(list.data.summary.working, 2);
+  assert.equal(list.data.sessions.length, 2);
+  assert.ok(list.data.sessions.some((s: any) => s.sessionId === sid));
+
+  // Other agents see sessions through get_project as well.
+  const gp = await tool("get_project", {});
+  assert.equal(gp.data.sessions.summary.total, 2);
+  assert.ok(
+    gp.data.sessions.items.some(
+      (s: any) => s.sessionId === sid && s.agent === "TestClaw / model-x",
+    ),
+  );
+
+  const rl = await tool("report_rate_limit", {
+    sessionId: sid,
+    project: "session-app",
+    retryAfterMinutes: 90,
+    window: "5-hour window",
+    message: "Rate limit hit",
+  });
+  assert.equal(rl.isError, false, rl.text);
+  assert.equal(rl.data.status, "rate_limited");
+  assert.equal(rl.data.rateLimitActive, true);
+  assert.equal(rl.data.rateLimitWindow, "5-hour window");
+  assert.ok(rl.data.rateLimitUntil);
+
+  const ov = (await (await api("GET", "/api/overview")).json()) as any;
+  assert.equal(ov.totals.rateLimitedSessions, 1);
+  assert.ok(ov.sessions.sessions.some((s: any) => s.id === sid && s.rateLimitActive));
+  assert.ok(ov.recentActivity.some((e: any) => e.type === "rate_limit"));
+
+  // A heartbeat with status working resumes and clears the limit fields.
+  const resumed = await tool("heartbeat_session", {
+    sessionId: sid,
+    status: "working",
+    note: "Back at it",
+  });
+  assert.equal(resumed.isError, false, resumed.text);
+  assert.equal(resumed.data.status, "working");
+  assert.equal(resumed.data.rateLimitUntil, null);
+  assert.equal(resumed.data.rateLimitActive, false);
+
+  await tool("start_task", { project: "session-app", taskId: ta.id, owner: "claw" });
+  await tool("complete_task", {
+    project: "session-app",
+    taskId: ta.id,
+    summary: "A done",
+    evidence: [{ type: "commit", ref: "abc" }],
+  });
+
+  const pb = (await (await api("GET", "/api/progresses")).json()) as any;
+  assert.equal(pb.totals.projects, 1);
+  assert.equal(pb.totals.percent, 50);
+  assert.equal(pb.projects[0].goals.length, 1);
+  assert.equal(pb.projects[0].goals[0].progress.percent, 50);
+  assert.equal(pb.projects[0].sessions.length, 2);
+  assert.equal(pb.sessionSummary.total, 2);
+
+  const detail = (await (await api("GET", "/api/projects/session-app")).json()) as any;
+  assert.equal(detail.sessions.length, 2);
+
+  const ended = await tool("end_session", { sessionId: reg2.data.id, summary: "Finished B" });
+  assert.equal(ended.data.status, "stopped");
+  const after = await tool("list_sessions", {});
+  assert.equal(after.data.summary.total, 1);
+  const withStopped = await tool("list_sessions", { includeStopped: true });
+  assert.equal(withStopped.data.sessions.length, 2);
+
+  const bad = await tool("report_rate_limit", { sessionId: sid, resetAt: "not-a-date" });
+  assert.equal(bad.isError, true);
+});
+
+test("local engine session endpoint respects allowed origins", async () => {
+  const d2 = new SqliteDriver(":memory:");
+  driver = d2; // afterEach closes it
+  const s2 = new SqlStore(d2);
+  await s2.migrate();
+  const created = await createWorkspace(s2, "Local ws");
+  const app2 = createApp({
+    store: s2,
+    bootstrapSecret: "x",
+    localSession: { token: created.token, allowedOrigins: ["https://custom.example"] },
+  });
+
+  let res = await app2.request("/api/local-session");
+  assert.equal(res.status, 200);
+  let body = (await res.json()) as any;
+  assert.equal(body.token, created.token);
+  assert.equal(body.workspace.name, "Local ws");
+  assert.equal(body.local, true);
+
+  res = await app2.request("/api/local-session", { headers: { origin: "http://127.0.0.1:5173" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "http://127.0.0.1:5173");
+
+  res = await app2.request("/api/local-session", {
+    headers: { origin: "https://my-dashboard-abc.vercel.app" },
+  });
+  assert.equal(res.status, 200);
+
+  res = await app2.request("/api/local-session", { headers: { origin: "https://custom.example" } });
+  assert.equal(res.status, 200);
+
+  res = await app2.request("/api/local-session", { headers: { origin: "https://evil.example" } });
+  assert.equal(res.status, 403);
+  assert.ok(!(await res.text()).includes(created.token));
+
+  res = await app2.request("/api/local-session", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://my-dashboard-abc.vercel.app",
+      "access-control-request-method": "GET",
+      "access-control-request-private-network": "true",
+    },
+  });
+  assert.equal(res.headers.get("access-control-allow-private-network"), "true");
+});
+
+test("migrations upgrade a legacy database and are idempotent", async () => {
+  const d = new SqliteDriver(":memory:");
+  for (const stmt of MIGRATIONS[0].statements) await d.run(stmt);
+  const s = new SqlStore(d);
+  await s.migrate();
+  await s.migrate();
+  const projectCols = await d.all<{ name: string }>(`PRAGMA table_info(projects)`);
+  assert.ok(projectCols.some((c) => c.name === "repo_path"));
+  const taskCols = await d.all<{ name: string }>(`PRAGMA table_info(tasks)`);
+  assert.ok(taskCols.some((c) => c.name === "depends_on"));
+  const rows = await d.all<{ version: string }>(
+    `SELECT version FROM schema_migrations ORDER BY version`,
+  );
+  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003"]);
+  d.close();
+});
+
+test("task dependencies gate nextActions and start_task", async () => {
+  await api("POST", "/api/projects", { name: "Dep App" });
+  const cycle = await tool("submit_plan", {
+    project: "dep-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { key: "a", title: "Task A", goal: "g", dependsOn: ["b"] },
+      { key: "b", title: "Task B", goal: "g", dependsOn: ["a"] },
+    ],
+  });
+  assert.equal(cycle.isError, true);
+  assert.match(cycle.text, /cycle/i);
+  const unknown = await tool("submit_plan", {
+    project: "dep-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [{ key: "a", title: "Task A", goal: "g", dependsOn: ["zzz"] }],
+  });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.text, /unknown task key/i);
+
+  const plan = await tool("submit_plan", {
+    project: "dep-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { key: "a", title: "Task A", goal: "g", weight: 1 },
+      { key: "b", title: "Task B", goal: "g", weight: 1, dependsOn: ["a"] },
+    ],
+  });
+  assert.equal(plan.isError, false, plan.text);
+  const [a, b] = plan.data.tasks;
+  const gp = await tool("get_project", {});
+  assert.deepEqual(gp.data.nextActions.map((x: any) => x.taskId), [a.id]);
+  const blocked = await tool("start_task", { project: "dep-app", taskId: b.id });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.text, /waiting on.*Task A/i);
+
+  await tool("start_task", { project: "dep-app", taskId: a.id });
+  await tool("complete_task", {
+    project: "dep-app",
+    taskId: a.id,
+    summary: "A done",
+    evidence: [{ type: "note", ref: "done" }],
+  });
+  const gp2 = await tool("get_project", {});
+  assert.deepEqual(gp2.data.nextActions.map((x: any) => x.taskId), [b.id]);
+  const startedB = await tool("start_task", { project: "dep-app", taskId: b.id });
+  assert.equal(startedB.isError, false, startedB.text);
+});
+
+test("project edit, search, cancel, export, delete and activity pagination", async () => {
+  await api("POST", "/api/projects", { name: "Edit App", brief: "old brief" });
+  const patched = await api("PATCH", "/api/projects/edit-app", {
+    name: "Edited App",
+    brief: "new brief",
+    repoPath: "C:/tmp/repo",
+  });
+  assert.equal(patched.status, 200);
+  const pd = (await patched.json()) as any;
+  assert.equal(pd.project.name, "Edited App");
+  assert.equal(pd.project.repoPath, "C:/tmp/repo");
+
+  const plan = await tool("submit_plan", {
+    project: "edit-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { title: "Fix login bug", goal: "g" },
+      { title: "Write docs", goal: "g" },
+    ],
+  });
+  const t1 = plan.data.tasks[0].id;
+  const t2 = plan.data.tasks[1].id;
+  await tool("start_task", { project: "edit-app", taskId: t1 });
+  await tool("complete_task", {
+    project: "edit-app",
+    taskId: t1,
+    summary: "fixed",
+    evidence: [{ type: "note", ref: "patch" }],
+  });
+
+  const search = (await (await api("GET", "/api/search?q=login")).json()) as any;
+  assert.equal(search.tasks.length, 1);
+  assert.equal(search.tasks[0].title, "Fix login bug");
+  assert.equal(search.tasks[0].project.slug, "edit-app");
+
+  const cancelled = await api("POST", `/api/projects/edit-app/tasks/${t2}/cancel`, {
+    reason: "Not needed",
+  });
+  assert.equal(cancelled.status, 200);
+  const cj = (await cancelled.json()) as any;
+  assert.equal(cj.task.status, "cancelled");
+  assert.equal(cj.projectStatus, "complete");
+
+  const detail = (await (await api("GET", "/api/projects/edit-app")).json()) as any;
+  assert.equal(detail.project.brief, "new brief");
+
+  const page1 = (await (await api("GET", "/api/activity?project=edit-app&limit=2&offset=0")).json()) as any;
+  assert.equal(page1.events.length, 2);
+  assert.equal(page1.offset, 0);
+  assert.equal(page1.hasMore, true);
+  assert.ok(page1.total >= 4);
+  const page2 = (await (await api("GET", "/api/activity?project=edit-app&limit=5&offset=2")).json()) as any;
+  assert.equal(page2.events.length, page1.total - 2);
+  assert.notEqual(page2.events[0].id, page1.events[0].id);
+
+  const exp = (await (await api("GET", "/api/export")).json()) as any;
+  assert.equal(exp.projects.length, 1);
+  assert.equal(exp.workspace.name, "Test workspace");
+  assert.equal(exp.projects[0].tasks.length, 2);
+
+  const del = await api("DELETE", "/api/projects/edit-app");
+  assert.equal(del.status, 200);
+  const none = (await (await api("GET", "/api/projects")).json()) as any;
+  assert.equal(none.projects.length, 0);
+});
+
+test("local evidence checks gate human verification", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { verifyEvidence } = await import("../src/core/verify.ts");
+  const dir = mkdtempSync(join(tmpdir(), "cc-verify-"));
+  const d2 = new SqliteDriver(":memory:");
+  driver = d2;
+  try {
+    writeFileSync(join(dir, "README.md"), "hello");
+    const unit = verifyEvidence(dir, [
+      { type: "file", ref: "README.md" },
+      { type: "file", ref: "missing.txt" },
+    ]);
+    assert.equal(unit.ok, false);
+    assert.equal(unit.checks[0].ok, true);
+    assert.equal(unit.checks[1].ok, false);
+    const traversal = verifyEvidence(dir, [
+      { type: "file", ref: "../outside.txt" },
+      { type: "note", ref: "judged by human" },
+    ]);
+    assert.equal(traversal.checks[0].ok, false);
+    assert.equal(traversal.checks[1].skipped, true);
+    assert.equal(verifyEvidence(dir, [{ type: "commit", ref: "not-a-sha" }]).ok, false);
+    assert.equal(verifyEvidence(join(dir, "nope"), [{ type: "file", ref: "README.md" }]).ok, false);
+
+    const s2 = new SqlStore(d2);
+    await s2.migrate();
+    const app2 = createApp({ store: s2, verifyEvidence });
+    const created = await createWorkspace(s2, "Verify ws");
+    const token2 = created.token;
+    const callRest = (method: string, path: string, body?: unknown) =>
+      app2.request(path, {
+        method,
+        headers: {
+          authorization: `Bearer ${token2}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await app2.request("/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token2}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      const b = (await res.json()) as any;
+      return { isError: b.result?.isError === true, text: (b.result?.content?.[0]?.text ?? "") as string };
+    };
+
+    const projRes = await callRest("POST", "/api/projects", { name: "Repo App", repoPath: dir });
+    assert.equal(projRes.status, 201);
+    const plan = await callTool("submit_plan", {
+      project: "repo-app",
+      goals: [{ key: "g", title: "Goal" }],
+      tasks: [
+        { title: "Task missing", goal: "g" },
+        { title: "Task ok", goal: "g" },
+      ],
+    });
+    assert.equal(plan.isError, false, plan.text);
+    const [missingTask, okTask] = JSON.parse(plan.text).tasks;
+
+    await callTool("start_task", { project: "repo-app", taskId: missingTask.id });
+    await callTool("complete_task", {
+      project: "repo-app",
+      taskId: missingTask.id,
+      summary: "s",
+      evidence: [{ type: "file", ref: "missing.txt" }],
+    });
+    await callTool("start_task", { project: "repo-app", taskId: okTask.id });
+    await callTool("complete_task", {
+      project: "repo-app",
+      taskId: okTask.id,
+      summary: "s",
+      evidence: [{ type: "file", ref: "README.md" }, { type: "test", ref: "npm test" }],
+    });
+
+    const fail = await callRest("POST", `/api/projects/repo-app/tasks/${missingTask.id}/verify`, {});
+    assert.equal(fail.status, 409);
+    const failBody = (await fail.json()) as any;
+    assert.match(failBody.error, /Evidence check failed/);
+    assert.ok(failBody.checks.some((c: any) => c.ok === false));
+
+    const forced = await callRest("POST", `/api/projects/repo-app/tasks/${missingTask.id}/verify`, {
+      force: true,
+      note: "human override checked manually",
+    });
+    assert.equal(forced.status, 200);
+
+    const ok = await callRest("POST", `/api/projects/repo-app/tasks/${okTask.id}/verify`, {});
+    assert.equal(ok.status, 200);
+    const okBody = (await ok.json()) as any;
+    assert.equal(okBody.task.status, "verified");
+    assert.ok(okBody.checks.some((c: any) => c.skipped === true));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent setup prompt names every MCP tool", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("web/src/agentPrompt.ts", "utf8");
+  const list = await rpc("tools/list");
+  const names = (list.body.result.tools as Array<{ name: string }>).map((t) => t.name);
+  for (const name of names) {
+    assert.ok(src.includes(name), `web/src/agentPrompt.ts does not mention tool ${name}`);
+  }
+  assert.equal(names.length, 20);
+});
+
+test("wait_for_decision returns when the user answers", async () => {
+  await api("POST", "/api/projects", { name: "Wait App" });
+  const perm = await tool("request_permission", {
+    project: "wait-app",
+    prompt: "Allow deploy?",
+  });
+  const waiting = tool("wait_for_decision", { decisionId: perm.data.id, timeoutSeconds: 5 });
+  await new Promise((r) => setTimeout(r, 200));
+  const resolved = await api("POST", `/api/decisions/${perm.data.id}/resolve`, {
+    status: "approved",
+    response: "go ahead",
+  });
+  assert.equal(resolved.status, 200);
+  const early = await waiting;
+  assert.equal(early.isError, false, early.text);
+  assert.equal(early.data.status, "approved");
+  assert.equal(early.data.response, "go ahead");
+
+  const perm2 = await tool("request_permission", { project: "wait-app", prompt: "Another question?" });
+  const timedOut = await tool("wait_for_decision", { decisionId: perm2.data.id, timeoutSeconds: 0 });
+  assert.equal(timedOut.data.status, "pending");
+});
