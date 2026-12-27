@@ -70,7 +70,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.1.0)
+# from npm (published as command-center-agent-mcp@0.1.1)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -364,7 +364,7 @@ docs/             screenshots
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
 - **Phone alerts need the page open.** Plain-HTTP LAN pages cannot use Web Push, so the phone shows alerts (chime, vibration, banner, system notification when granted) only while the paired page is open. Phone pairings live in engine memory and are lost when the engine restarts.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.1.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.1.1`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.
