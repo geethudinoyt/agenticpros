@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { OpsError, ackAgentMessage, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
+import { OpsError, ackAgentMessage, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, replyToAgentMessage, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
 import { planGoalSchema, planTaskSchema, completeTaskSchema, evidenceSchema } from "../core/schemas.ts";
 import type { SqlStore } from "../store/sql-store.ts";
 
@@ -23,7 +23,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: "command-center", version: "0.5.0" };
+const SERVER_INFO = { name: "command-center", version: "0.7.0" };
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",
@@ -32,7 +32,7 @@ export const MCP_INSTRUCTIONS = [
   'If project.status is "planning": read the brief and codebase, then call submit_plan with concrete goals and tasks. Each task needs a title, description, acceptance criteria, a relative weight (1 = small, 5 = large) and a rough estimate. Give tasks that must run in order a "key" and list prerequisites in "dependsOn" (task keys). Reference goals by their key. If status is "active", follow nextStep instead of resubmitting the plan.',
   "Workflow: call start_task before working on a task. Call complete_task only when the acceptance criteria are actually met, and include concrete evidence (commit hash, test command/result, file path, URL). If you discover extra work, add_task. If you are blocked, call block_task with the reason. If you need the user's permission or a decision, call request_permission and then stop or work on something else; only the user can resolve it — call wait_for_decision with its decisionId (returns the moment the user answers, up to 120s) or check_decision later to read the answer.",
   "Call post_update for notable findings. Re-read get_project after user responses. Never mark work done that is not done, and never claim evidence you did not produce.",
-  "User prompts from the dashboard or paired phone: the user can send you instructions at any time. Call get_inbox (pass project and your sessionId) at the start of every turn and before you stop; when you have nothing else to do and the user may send instructions, call wait_for_inbox (long-polls up to 120s and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled — also report real progress with the normal task tools.",
+  "User prompts from the dashboard or paired phone: the user can send you instructions at any time. Call get_inbox (pass project and your sessionId) at the start of every turn and before you stop; when you have nothing else to do and the user may send instructions, call wait_for_inbox (long-polls up to 120s and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled — also report real progress with the normal task tools. Use reply_message on the messageId for interim progress notes or follow-up questions without closing the prompt (the user sees the thread on the dashboard and phone); ack_message after the work is done.",
   "Sessions & parallel agents: call register_session at session start (agent name/model, project, current taskId) and keep the returned sessionId. Call heartbeat_session when you start or switch tasks, when you resume, and at least every few minutes while working — including while you are running long shell commands, tests or builds (send status 'working') — so the user sees you as actively working instead of just connected. Call list_sessions before picking a task so parallel sessions do not duplicate each other's work. If an API rate limit or quota pauses you, call report_rate_limit (resetAt or retryAfterMinutes, window such as '5-hour window', and a short message) and stop cleanly; call heartbeat_session with status 'working' when you resume. Call end_session when you finish.",
 ].join("\n");
 
@@ -148,6 +148,10 @@ const schemas = {
   ack_message: z.object({
     messageId: z.string().min(1).max(80).describe("The id of the prompt from get_inbox / wait_for_inbox."),
     note: z.string().max(500).optional().describe("Short note shown to the user (what you did about it)."),
+  }),
+  reply_message: z.object({
+    messageId: z.string().min(1).max(80).describe("The id of the prompt from get_inbox / wait_for_inbox."),
+    body: z.string().min(1).max(2000).describe("Progress note, partial result or follow-up question shown in the prompt thread."),
   }),
   register_session: z.object({
     agent: z
@@ -312,6 +316,11 @@ const TOOL_META: Array<{
     name: "ack_message",
     description:
       "Mark a user prompt from get_inbox / wait_for_inbox as handled, with an optional short note shown to the user on the dashboard and phone.",
+  },
+  {
+    name: "reply_message",
+    description:
+      "Post a structured reply/update on a user prompt (thread note) without marking it handled — use it for interim progress, a partial result or a follow-up question; the user sees it immediately in the prompt thread and as an activity event. Call ack_message when the prompt is fully handled.",
   },
   {
     name: "register_session",
@@ -596,6 +605,10 @@ async function runTool(
     case "ack_message": {
       const args = parseArgs(schemas.ack_message, rawArgs);
       return ackAgentMessage(store, workspaceId, args.messageId, args.note);
+    }
+    case "reply_message": {
+      const args = parseArgs(schemas.reply_message, rawArgs);
+      return replyToAgentMessage(store, workspaceId, { messageId: args.messageId, body: args.body });
     }
     case "register_session": {
       const args = parseArgs(schemas.register_session, rawArgs);

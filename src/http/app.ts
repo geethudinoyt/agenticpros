@@ -19,6 +19,7 @@ import {
   listProjectSummaries,
   listSessionViews,
   OpsError,
+  replyToAgentMessage,
   resolveDecision,
   searchWorkspace,
   sendAgentPrompt,
@@ -264,6 +265,16 @@ export function createApp(opts: AppOptions) {
       source: "dashboard",
     });
     return c.json({ message }, 201);
+  });
+
+  // Structured agent reply on a prompt (thread note) without closing it — same as MCP reply_message.
+  app.post("/api/messages/:id/replies", async (c) => {
+    const body = (await readJson(c)) as { body?: string };
+    const reply = await replyToAgentMessage(store, c.get("workspaceId"), {
+      messageId: c.req.param("id"),
+      body: body?.body ?? "",
+    });
+    return c.json({ reply }, 201);
   });
 
   // Server-Sent Events: pushes a cheap revision fingerprint whenever workspace

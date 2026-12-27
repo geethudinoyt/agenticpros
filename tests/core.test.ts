@@ -662,9 +662,11 @@ test("migrations upgrade a legacy database and are idempotent", async () => {
   const rows = await d.all<{ version: string }>(
     `SELECT version FROM schema_migrations ORDER BY version`,
   );
-  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004"]);
+  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004", "0005"]);
   const messageCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_messages)`);
   assert.ok(messageCols.some((c) => c.name === "ack_note"));
+  const replyCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_message_replies)`);
+  assert.ok(replyCols.some((c) => c.name === "message_id"));
   d.close();
 });
 
@@ -896,7 +898,7 @@ test("agent setup prompt names every MCP tool", async () => {
   for (const name of names) {
     assert.ok(src.includes(name), `web/src/agentPrompt.ts does not mention tool ${name}`);
   }
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 24);
 });
 
 test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", async () => {
@@ -925,9 +927,27 @@ test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", a
   assert.equal(again.data.count, 2);
   assert.ok(again.data.messages.every((m: any) => m.status === "delivered"));
 
+  // Structured thread reply before ack: visible in the message view + activity feed, prompt stays open.
+  const replied = await tool("reply_message", { messageId: mProj.id, body: "Tests are running — ETA 3 minutes." });
+  assert.equal(replied.data.messageId, mProj.id);
+  assert.equal(replied.data.body, "Tests are running — ETA 3 minutes.");
+  const withReply = ((await (await api("GET", "/api/messages")).json()) as any).messages.find((m: any) => m.id === mProj.id);
+  assert.equal(withReply.status, "delivered");
+  assert.equal(withReply.replies.length, 1);
+  assert.equal(withReply.replies[0].body, "Tests are running — ETA 3 minutes.");
+  // REST reply endpoint works for agents using plain HTTP.
+  const restReply = await api("POST", `/api/messages/${mProj.id}/replies`, { body: "Screenshot attached in next update." });
+  assert.equal(restReply.status, 201);
+
   const acked = await tool("ack_message", { messageId: m1.id, note: "on it" });
   assert.equal(acked.data.status, "done");
   assert.equal(acked.data.ackNote, "on it");
+  // Replying to an unknown prompt is a clean 404 via MCP, and the thread shows both replies.
+  const missing = await tool("reply_message", { messageId: "msg_missing", body: "hello" });
+  assert.equal(missing.isError, true);
+  const ackedProject = await tool("ack_message", { messageId: mProj.id, note: "all done" });
+  assert.equal(ackedProject.data.status, "done");
+  assert.equal(ackedProject.data.replies.length, 2);
 
   const waiting = tool("wait_for_inbox", { project: "inbox-app", timeoutSeconds: 5 });
   await new Promise((r) => setTimeout(r, 250));
@@ -944,6 +964,205 @@ test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", a
       (e: any) => e.type === "user_prompt" && e.project.slug === "inbox-app" && e.message.includes("Project-specific instruction"),
     ),
   );
+  assert.ok(
+    act.some((e: any) => e.type === "user_prompt_reply" && e.message.includes("Agent replied: Tests are running")),
+  );
+  // Activity full-text search filters by message / actor / task.
+  const searched = ((await (await api("GET", "/api/activity?q=Tests%20are%20running")).json()) as any).events;
+  assert.ok(searched.length >= 1 && searched.every((e: any) => JSON.stringify(e).toLowerCase().includes("tests are running")));
+});
+
+test("push monitor notifies on approval, reply, ack, stale agent, completion and rate limit without replaying history", async () => {
+  const { createPushMonitor } = await import("../src/push-monitor.ts");
+  const d2 = new SqliteDriver(":memory:");
+  const s2 = new SqlStore(d2);
+  await s2.migrate();
+  const ws = await createWorkspace(s2, "Push WS");
+  const app2 = createApp({ store: s2 });
+  let rpcSeq = 0;
+  async function call(name: string, args: Record<string, unknown> = {}) {
+    const res = await app2.request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ws.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcSeq, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const body = (await res.json()) as any;
+    if (body.result?.isError) throw new Error(`${name}: ${body.result.content?.[0]?.text}`);
+    return JSON.parse(body.result.content[0].text);
+  }
+  async function rest(path: string, body: unknown) {
+    const res = await app2.request(path, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ws.token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.ok(res.ok, `POST ${path} → ${res.status}`);
+    return res.json();
+  }
+  const sends: Array<{ title: string; body: string; workspaceId?: string }> = [];
+  let subs = 0;
+  const push = {
+    countForWorkspace: () => subs,
+    send: async (payload: { title: string; body: string }, workspaceId?: string) => {
+      sends.push({ title: payload.title, body: payload.body, workspaceId });
+      return { sent: 1, removed: 0, failed: 0 };
+    },
+  };
+  const monitor = createPushMonitor({ store: s2, workspaceId: ws.workspaceId, push, intervalMs: 100000 });
+  try {
+    await call("create_project", { name: "Push App", brief: "push monitor test" });
+    const plan = await call("submit_plan", {
+      project: "push-app",
+      goals: [{ key: "g", title: "Goal" }],
+      tasks: [{ title: "Ship it", goal: "g", weight: 1 }],
+    });
+    const taskId = plan.tasks[0].id;
+
+    // No subscription → no sends and no work. First subscribed tick seeds silently.
+    await monitor.tick();
+    subs = 1;
+    await monitor.tick();
+    assert.equal(sends.length, 0, "seed tick must not replay history");
+
+    // Approval request → push once.
+    await call("request_permission", { project: "push-app", prompt: "May I deploy the release?" });
+    await monitor.tick();
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].title, "Agent needs your input");
+    assert.ok(sends[0].body.includes("May I deploy the release?"));
+    assert.equal(sends[0].workspaceId, ws.workspaceId);
+    await monitor.tick();
+    assert.equal(sends.length, 1, "pending approval is not re-sent every tick");
+
+    // Prompt thread: reply pushes, ack pushes, message itself does not.
+    const { message } = (await rest("/api/messages", { body: "Please finish the checklist", project: "push-app" })) as any;
+    await monitor.tick(); // records the new message
+    assert.equal(sends.length, 1, "sending a prompt does not push");
+    await call("get_inbox", { project: "push-app" });
+    await call("reply_message", { messageId: message.id, body: "Halfway there — tests running." });
+    await monitor.tick();
+    assert.equal(sends.length, 2);
+    assert.equal(sends[1].title, "Agent replied");
+    assert.ok(sends[1].body.includes("Halfway there"));
+    await monitor.tick();
+    assert.equal(sends.length, 2, "same reply is not re-sent");
+    await call("reply_message", { messageId: message.id, body: "Tests passed." });
+    await monitor.tick();
+    assert.equal(sends.length, 3, "second reply pushes again");
+    await call("ack_message", { messageId: message.id, note: "Checklist complete" });
+    await monitor.tick();
+    assert.equal(sends.length, 4);
+    assert.equal(sends[3].title, "Agent acknowledged your prompt");
+    assert.ok(sends[3].body.includes("Checklist complete"));
+
+    // Working agent that stops heartbeating → stale push; heartbeat clears it silently; no duplicate push.
+    const sess = await call("register_session", { agent: "Push Test Agent", project: "push-app" });
+    await monitor.tick(); // fresh session recorded
+    assert.equal(sends.length, 4);
+    await s2.updateSession(sess.id, { lastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString() });
+    await monitor.tick();
+    assert.equal(sends.length, 5);
+    assert.equal(sends[4].title, "Agent stopped checking in");
+    assert.ok(sends[4].body.includes("Push Test Agent"));
+    await monitor.tick();
+    assert.equal(sends.length, 5, "stale alert is not repeated");
+    await call("heartbeat_session", { sessionId: sess.id, status: "working" });
+    await monitor.tick();
+    await s2.updateSession(sess.id, { lastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString() });
+    await monitor.tick();
+    assert.equal(sends.length, 6, "a fresh stale episode pushes again after recovery");
+    await call("heartbeat_session", { sessionId: sess.id, status: "working" });
+    await monitor.tick();
+
+    // Completing the last task → project-complete push.
+    await call("start_task", { project: "push-app", taskId });
+    await call("complete_task", {
+      project: "push-app",
+      taskId,
+      summary: "Done",
+      evidence: [{ type: "note", ref: "push monitor test" }],
+    });
+    await monitor.tick();
+    assert.equal(sends.length, 7);
+    assert.equal(sends[6].title, "Push App is 100% complete");
+
+    // Rate limit → push once.
+    await call("report_rate_limit", { sessionId: sess.id, retryAfterMinutes: 30, window: "5-hour window", message: "quota hit" });
+    await monitor.tick();
+    assert.equal(sends.length, 8);
+    assert.equal(sends[7].title, "Agent paused by rate limit");
+    assert.ok(sends[7].body.includes("quota hit"));
+    await monitor.tick();
+    assert.equal(sends.length, 8);
+
+    // Subscription removed → monitor resets; re-subscribing later seeds silently (no replay).
+    subs = 0;
+    await monitor.tick();
+    subs = 1;
+    await monitor.tick();
+    assert.equal(sends.length, 8, "re-subscribe must not replay old transitions");
+  } finally {
+    d2.close();
+  }
+});
+
+test("push service persists VAPID keys + subscriptions and prunes gone endpoints", async () => {
+  const { PushService } = await import("../src/push.ts");
+  const { mkdtempSync, rmSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "cc-push-"));
+  try {
+    const sent: Array<{ endpoint: string; body: any; ttl: number }> = [];
+    let mode: "ok" | "gone" = "ok";
+    const sender = async (sub: { endpoint: string }, payload: string, options: { TTL: number }) => {
+      if (mode === "gone") {
+        const err = new Error("Gone") as Error & { statusCode?: number };
+        err.statusCode = 410;
+        throw err;
+      }
+      sent.push({ endpoint: sub.endpoint, body: JSON.parse(payload), ttl: options.TTL });
+      return {};
+    };
+    const svc = new PushService(dir, sender);
+    svc.init();
+    assert.ok(svc.publicKey.length > 40, "VAPID public key generated");
+    assert.ok(existsSync(join(dir, "vapid-keys.json")));
+    const firstKey = svc.publicKey;
+    const epA = "https://push.example.test/sub-a";
+    const epB = "https://push.example.test/sub-b";
+    svc.addSubscription("ws_1", { endpoint: epA, keys: { p256dh: "p256dh-a", auth: "auth-a" } });
+    svc.addSubscription("ws_1", { endpoint: epB, keys: { p256dh: "p256dh-b", auth: "auth-b" } });
+    svc.addSubscription("ws_2", { endpoint: "https://push.example.test/sub-c", keys: { p256dh: "p256dh-c", auth: "auth-c" } });
+    assert.equal(svc.count(), 3);
+    assert.equal(svc.countForWorkspace("ws_1"), 2);
+    assert.throws(() => svc.addSubscription("ws_1", { endpoint: "not-a-url", keys: {} }), /endpoint/);
+    // Re-adding the same endpoint updates instead of duplicating.
+    svc.addSubscription("ws_1", { endpoint: epA, keys: { p256dh: "p256dh-a2", auth: "auth-a2" } });
+    assert.equal(svc.count(), 3);
+
+    const okRes = await svc.send({ title: "Agent needs your input", body: "Approve the deploy?" }, "ws_1");
+    assert.deepEqual(okRes, { sent: 2, removed: 0, failed: 0 });
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].body.title, "Agent needs your input");
+    assert.equal(sent[0].body.url, "/phone");
+    assert.equal(sent[0].ttl, 3600);
+
+    // Restart: keys and subscriptions survive, reloaded from disk.
+    const svc2 = new PushService(dir, sender);
+    svc2.init();
+    assert.equal(svc2.publicKey, firstKey);
+    assert.equal(svc2.count(), 3);
+
+    // A 410 Gone from the relay removes only that stale subscription.
+    mode = "gone";
+    const goneRes = await svc2.send({ title: "Ping", body: "x" }, "ws_1");
+    assert.deepEqual(goneRes, { sent: 0, removed: 2, failed: 0 });
+    assert.equal(svc2.countForWorkspace("ws_1"), 0);
+    assert.equal(svc2.countForWorkspace("ws_2"), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("harness catalog covers 50+ MCP clients with installable snippets", async () => {

@@ -222,6 +222,10 @@ try {
   if (inbox.count !== 1 || inbox.messages[0].body !== "E2E phone prompt: add the changelog entry") {
     fail(`phone prompt not in agent inbox: ${JSON.stringify(inbox)}`);
   }
+  // Structured reply lands in the phone prompt thread before the final ack.
+  await tool("reply_message", { messageId: inbox.messages[0].id, body: "Checklist drafted; running the suite now." });
+  await phone.waitForFunction(() => document.querySelector("#promptList")?.textContent?.includes("Checklist drafted; running the suite now."), null, { timeout: 6000 });
+  const replyShownOnPhone = (await phone.locator("#promptList .msg-reply").count()) >= 1;
   const ackStart = Date.now();
   await tool("ack_message", { messageId: inbox.messages[0].id, note: "changelog updated" });
   await phone.waitForFunction(() => document.querySelector("#promptList")?.textContent?.includes("changelog updated"), null, { timeout: 6000 });
@@ -230,10 +234,12 @@ try {
     sent: true,
     pendingStatusShown: true,
     inboxCount: inbox.count,
+    replyShownOnPhone,
     ackLatencyMs,
     ackShownOnPhone: true,
-    ackText: (await phone.locator("#promptList").innerText()).replace(/\s+/g, " ").trim().slice(0, 160),
+    ackText: (await phone.locator("#promptList").innerText()).replace(/\s+/g, " ").trim().slice(0, 200),
   };
+  if (!replyShownOnPhone) fail(`thread reply not shown on phone: ${JSON.stringify(phonePrompt)}`);
 
   // 4c · secure context (localhost) system notifications: permission remembered + activation notification
   const nCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -245,6 +251,21 @@ try {
       ServiceWorkerRegistration.prototype.showNotification = function (title, opts) {
         try { window.__shown.push(String(title)); } catch (e) {}
         return orig.call(this, title, opts);
+      };
+    } catch (e) {}
+    // Stub the browser push service (real subscriptions need a live push relay) so the
+    // subscribe → persist → test-push flow can be exercised end to end.
+    try {
+      PushManager.prototype.getSubscription = async function () { return null; };
+      PushManager.prototype.subscribe = async function () {
+        const endpoint = "https://push.invalid/e2e-subscription";
+        const sub = {
+          endpoint,
+          options: { userVisibleOnly: true },
+          toJSON() { return { endpoint, keys: { p256dh: "p256dh-e2e", auth: "auth-e2e" } }; },
+          unsubscribe: async () => true,
+        };
+        return sub;
       };
     } catch (e) {}
   });
@@ -271,11 +292,23 @@ try {
   await nPage.locator("#alertBtn").click();
   await nPage.waitForFunction(() => document.querySelector("#notifState")?.textContent?.includes("System notifications: on"), null, { timeout: 5000 });
   await nPage.waitForFunction(() => (window.__shown || []).some((t) => t.toLowerCase().includes("system notifications are activated")), null, { timeout: 6000 });
+  // Web Push subscription is created right after permission is granted, persisted on the engine, and testable.
+  await nPage.waitForFunction(() => document.querySelector("#pushState")?.textContent?.includes("Background push: on"), null, { timeout: 8000 });
+  const pushStateOn = (await nPage.locator("#pushState").innerText()).trim();
+  const pushTestVisible = await nPage.locator("#pushTestBtn").evaluate((el) => !el.classList.contains("hidden"));
+  const phoneToken = await nPage.evaluate(() => localStorage.getItem("cc_phone_token"));
+  const pushSubsOnEngine = await fetch(`${base}/api/phone/push/key`, { headers: { "x-phone-token": phoneToken } }).then((r) => r.json());
+  await nPage.locator("#pushTestBtn").click();
+  await nPage.waitForFunction(() => document.querySelector("#pushState")?.textContent?.includes("Test push requested"), null, { timeout: 15000 });
+  const pushTestText = (await nPage.locator("#pushState").innerText()).trim();
   const shownNotifications = await nPage.evaluate(() => window.__shown || []);
   const notifStateAfter = (await nPage.locator("#notifState").innerText()).trim();
+  const phonePush = { pushStateOn, pushTestVisible, subscriptions: pushSubsOnEngine.subscriptions, pusherReady: Boolean(pushSubsOnEngine.publicKey), pushTestText };
   await nCtx.close();
-  const phoneNotify = { notifStateBefore, sysBtnVisibleWhenGranted, swReady, shownNotifications, notifStateAfter };
-  if (!swReady || sysBtnVisibleWhenGranted) fail(`secure notification flow broken: ${JSON.stringify(phoneNotify)}`);
+  const phoneNotify = { notifStateBefore, sysBtnVisibleWhenGranted, swReady, shownNotifications, notifStateAfter, phonePush };
+  if (!swReady || sysBtnVisibleWhenGranted || pushSubsOnEngine.subscriptions !== 1 || !pushTestVisible) {
+    fail(`secure notification/push flow broken: ${JSON.stringify(phoneNotify)}`);
+  }
 
   // 5 · complete the only task → project 100% → phone alert
   await tool("start_task", { project: slug, taskId });
@@ -296,6 +329,7 @@ try {
         phoneKeepAlive,
         phonePrompt,
         phoneNotify,
+        phonePush,
         pwa,
         phone: { initial, finalOverall },
         approval: { waitedForUser: true, resolved: resolved.status, cardRemoved: true },

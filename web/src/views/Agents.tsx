@@ -33,6 +33,9 @@ export function AgentsView({
   const firstRateLimited = sessions.find((s) => s.status === "rate_limited");
   const quiet = sorted.filter((s) => s.status === "idle" && !s.project && !s.isStale);
   const primary = sorted.filter((s) => !(s.status === "idle" && !s.project && !s.isStale));
+  const staleWorking = sorted.filter(
+    (s) => s.isStale && (s.status === "working" || s.status === "waiting"),
+  );
   return (
     <>
       <PageHead
@@ -109,6 +112,47 @@ export function AgentsView({
       </div>
 
       <RateLimitBanner sessions={sessions} onOpenProject={onOpenProject} />
+
+      {staleWorking.length > 0 && (
+        <section className="card ratelimit-banner health-banner" role="status" data-stale-count={staleWorking.length}>
+          <div className="rl-icon">
+            <IconClock size={18} />
+          </div>
+          <div className="rl-body">
+            <strong>
+              {staleWorking.length === 1
+                ? "1 agent stopped checking in"
+                : `${staleWorking.length} agents stopped checking in`}
+            </strong>
+            <p>
+              These agents marked themselves working or waiting but have not sent a heartbeat for over 5
+              minutes. They may be stuck in a long command, waiting silently, or stopped. Send a prompt from
+              the dashboard or phone to ask for status.
+            </p>
+            <ul className="rl-list">
+              {staleWorking.map((s) => (
+                <li key={s.id}>
+                  <span className="rl-agent">{s.agent}</span>
+                  {s.project &&
+                    (onOpenProject ? (
+                      <button
+                        type="button"
+                        className="rl-project"
+                        onClick={() => onOpenProject(s.project!.slug)}
+                      >
+                        {s.project.name}
+                      </button>
+                    ) : (
+                      <span className="rl-project static">{s.project.name}</span>
+                    ))}
+                  <span className="rl-when">last check-in {timeAgo(s.lastSeenAt)}</span>
+                  {s.taskTitle && <span className="rl-msg">{s.taskTitle}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
 
       {sessions.length === 0 ? (
         <section className="card card-pad">

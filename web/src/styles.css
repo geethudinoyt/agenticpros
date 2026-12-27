@@ -6449,3 +6449,151 @@ textarea.input {
   width: 230px;
   max-width: 100%;
 }
+
+/* ------------------------- pinned projects (sidebar) ----------------------- */
+
+.side-project-wrap {
+  position: relative;
+}
+.side-project-wrap .sp-top {
+  padding-right: 19px;
+}
+.side-pin {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b7280;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.side-project-wrap:hover .side-pin,
+.side-project-wrap:focus-within .side-pin,
+.side-project-wrap.is-pinned .side-pin {
+  opacity: 1;
+}
+.side-pin:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f0c27e;
+}
+.side-pin.is-pinned {
+  color: #f0c27e;
+}
+.btn-pin.is-pinned {
+  color: #f0c27e;
+  border-color: rgba(240, 194, 126, 0.35);
+}
+
+/* ------------------------- saved activity filters -------------------------- */
+
+.saved-filters-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -2px 0 12px;
+}
+.saved-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 99px;
+  border: 1px solid #262a32;
+  background: #13161b;
+  overflow: hidden;
+}
+.saved-filter-chip.active {
+  border-color: #4b5680;
+  background: rgba(165, 180, 255, 0.12);
+}
+.saved-filter-apply {
+  border: 0;
+  background: transparent;
+  color: #b6bdc8;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0 4px 0 11px;
+  height: 100%;
+  cursor: pointer;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.saved-filter-chip.active .saved-filter-apply {
+  color: #e6eaff;
+}
+.saved-filter-apply:hover {
+  color: #fff;
+}
+.saved-filter-remove {
+  border: 0;
+  background: transparent;
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 8px 0 4px;
+  height: 100%;
+  cursor: pointer;
+}
+.saved-filter-remove:hover {
+  color: #ff8c8c;
+}
+.saved-filter-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.input-sm {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  width: 190px;
+}
+
+/* --------------------------- prompt thread replies ------------------------- */
+
+.pmsg-replies {
+  margin: 6px 0 2px 8px;
+  padding-left: 9px;
+  border-left: 2px solid #2b3140;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pmsg-reply {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #c9d4e4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pmsg-reply-who {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8fb8e6;
+  margin-bottom: 1px;
+}
+
+/* ---------------------------- stale-agent health --------------------------- */
+
+.health-banner {
+  border-color: rgba(231, 177, 92, 0.32);
+}
+.health-banner .rl-icon {
+  color: #f0c27e;
+  background: rgba(231, 177, 92, 0.12);
+}

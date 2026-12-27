@@ -18,6 +18,7 @@ import {
   IconPlus,
   IconProgress,
   IconSearch,
+  IconStar,
 } from "./icons";
 import { parseHash, viewToHash, type View } from "./router";
 import { CopyBlock, EditProjectModal, Modal, NewProjectModal } from "./ui";
@@ -38,6 +39,17 @@ import { copyText, formatPct, timeAgo } from "./utils";
 
 const TOKEN_KEY = "cc_token";
 const RANGE_KEY = "cc_range";
+const PIN_KEY = "cc_pinned_projects";
+
+function loadPinned(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_KEY) ?? "[]") as unknown;
+    if (Array.isArray(raw)) return raw.filter((s): s is string => typeof s === "string");
+  } catch {
+    /* ignore corrupt value */
+  }
+  return [];
+}
 
 function loadRange(): number {
   try {
@@ -92,6 +104,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [taskResults, setTaskResults] = useState<SearchResults["tasks"]>([]);
   const [rangeDays, setRangeDays] = useState<number>(loadRange);
+  const [pinned, setPinned] = useState<string[]>(loadPinned);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [welcomeOpen, setWelcomeOpen] = useState(false);
   const welcomeChecked = useRef(false);
@@ -477,6 +490,17 @@ export default function App() {
       setPromptModal(true);
     }
   }
+  function togglePin(slug: string) {
+    setPinned((prev) => {
+      const next = prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug];
+      try {
+        localStorage.setItem(PIN_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore quota/private mode */
+      }
+      return next;
+    });
+  }
   const q = query.trim().toLowerCase();
   const filteredProjects = [...projects]
     .filter(
@@ -485,11 +509,13 @@ export default function App() {
         s.project.name.toLowerCase().includes(q) ||
         s.project.slug.toLowerCase().includes(q),
     )
-    .sort((a, b) =>
-      (b.lastActivityAt ?? b.project.updatedAt).localeCompare(
+    .sort((a, b) => {
+      const pinDiff = Number(pinned.includes(b.project.slug)) - Number(pinned.includes(a.project.slug));
+      if (pinDiff !== 0) return pinDiff;
+      return (b.lastActivityAt ?? b.project.updatedAt).localeCompare(
         a.lastActivityAt ?? a.project.updatedAt,
-      ),
-    );
+      );
+    });
   function crumbs(): ReactNode {
     if (view.name === "overview") {
       return (
@@ -662,6 +688,8 @@ export default function App() {
           detail={detail}
           token={token}
           liveTick={liveTick}
+          pinned={pinned.includes(detail.project.slug)}
+          onTogglePin={() => togglePin(detail.project.slug)}
           onResolve={handleResolve}
           onVerify={handleVerify}
           onCancel={handleCancelTask}
@@ -795,8 +823,8 @@ export default function App() {
             const active = view.name === "project" && view.slug === s.project.slug;
             const p = s.project;
             return (
+              <div key={p.id} className={`side-project-wrap ${pinned.includes(p.slug) ? "is-pinned" : ""}`} data-project={p.slug} data-pinned={pinned.includes(p.slug) ? "true" : "false"}>
               <button
-                key={p.id}
                 type="button"
                 className={`side-project ${active ? "active" : ""}`}
                 onClick={() => navigate({ name: "project", slug: p.slug })}
@@ -837,6 +865,17 @@ export default function App() {
                   </span>
                 </div>
               </button>
+              <button
+                type="button"
+                className={`side-pin ${pinned.includes(p.slug) ? "is-pinned" : ""}`}
+                onClick={() => togglePin(p.slug)}
+                aria-label={pinned.includes(p.slug) ? `Unpin ${p.name}` : `Pin ${p.name}`}
+                aria-pressed={pinned.includes(p.slug)}
+                title={pinned.includes(p.slug) ? "Unpin project" : "Pin project to top"}
+              >
+                <IconStar size={13} filled={pinned.includes(p.slug)} />
+              </button>
+              </div>
             );
           })}
           {q.length >= 2 && taskResults.length > 0 && (

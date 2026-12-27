@@ -1,6 +1,6 @@
 {
   "name": "command-center-agent-mcp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": false,
   "type": "module",
   "description": "Installable MCP server + local engine + dashboard for tracking goals, sessions and progress across parallel coding agents.",
@@ -31,7 +31,7 @@
     "dev": "tsx src/local.ts",
     "engine": "node dist/local.mjs",
     "mcp": "node dist/mcp.mjs",
-    "build:engine": "esbuild src/local.ts --bundle --platform=node --format=esm --outfile=dist/local.mjs",
+    "build:engine": "esbuild src/local.ts --bundle --platform=node --format=esm --external:web-push --outfile=dist/local.mjs",
     "build:mcp": "esbuild src/cli/mcp.ts --bundle --platform=node --format=esm --outfile=dist/mcp.mjs",
     "build": "npm run build:engine && npm run build:mcp && npm run build:cli && npm run build:bridge",
     "build:cli": "esbuild src/cli/command.ts --bundle --platform=node --format=esm --outfile=dist/command-center.mjs",
@@ -47,11 +47,13 @@
   "dependencies": {
     "@hono/node-server": "^1.14.0",
     "hono": "^4.7.0",
+    "web-push": "^4.0.0",
     "zod": "^3.24.0",
     "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/web-push": "^3.6.4",
     "esbuild": "^0.25.0",
     "playwright-core": "^1.66.1",
     "tsx": "^4.19.0",

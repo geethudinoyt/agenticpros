@@ -26,6 +26,8 @@ import {
   phoneDeviceFromToken,
   type PhoneDevice,
 } from "./phone.ts";
+import { createPushMonitor } from "./push-monitor.ts";
+import { PushService } from "./push.ts";
 import { SqlStore } from "./store/sql-store.ts";
 import { SqliteDriver } from "./store/sqlite-driver.ts";
 
@@ -42,6 +44,7 @@ await store.migrate();
 const tokenFile = resolve(process.env.LOCAL_TOKEN_FILE ?? "./data/local-token.txt");
 let localToken = "";
 let localWorkspaceName = "";
+let localWorkspaceId = "";
 if (existsSync(tokenFile)) {
   const saved = readFileSync(tokenFile, "utf8").trim();
   if (saved) {
@@ -50,6 +53,7 @@ if (existsSync(tokenFile)) {
     if (ws) {
       localToken = saved;
       localWorkspaceName = ws.name;
+      localWorkspaceId = auth!.workspaceId;
     }
   }
 }
@@ -57,8 +61,19 @@ if (!localToken) {
   const created = await createWorkspace(store, "Local workspace");
   localToken = created.token;
   localWorkspaceName = created.name;
+  localWorkspaceId = created.workspaceId;
   mkdirSync(dirname(tokenFile), { recursive: true });
   writeFileSync(tokenFile, `${localToken}\n`, "utf8");
+}
+
+// Web Push (VAPID): optional closed-browser notifications for the paired phone over HTTPS.
+// Keys and subscriptions live in JSON files beside the engine database; nothing leaves this machine
+// except encrypted push payloads sent to the phone's browser push relay.
+const pushService = new PushService(dirname(dataFile));
+try {
+  pushService.init();
+} catch (err) {
+  console.log(`  Push disabled: ${err instanceof Error ? err.message : String(err)}`);
 }
 
 const bootstrapSecret = process.env.BOOTSTRAP_SECRET ?? "dev-bootstrap-secret";
@@ -335,6 +350,60 @@ root.get("/api/phone/stream", (c) => {
   });
 });
 
+// Web Push: VAPID public key + subscription management + a test push (phone-token authenticated).
+root.get("/api/phone/push/key", (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  c.header("cache-control", "no-store");
+  return c.json({ publicKey: pushService.publicKey, subscriptions: pushService.countForWorkspace(device.workspaceId) });
+});
+
+root.post("/api/phone/push/subscribe", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: unknown = null;
+  try {
+    body = await c.req.json();
+  } catch {
+    /* handled below */
+  }
+  try {
+    pushService.addSubscription(device.workspaceId, body);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : "Invalid subscription." }, 400);
+  }
+  c.header("cache-control", "no-store");
+  return c.json({ ok: true, subscriptions: pushService.countForWorkspace(device.workspaceId) }, 201);
+});
+
+root.post("/api/phone/push/unsubscribe", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: { endpoint?: string } = {};
+  try {
+    body = (await c.req.json()) as { endpoint?: string };
+  } catch {
+    /* handled below */
+  }
+  if (body?.endpoint) pushService.removeSubscription(body.endpoint);
+  return c.json({ ok: true, subscriptions: pushService.countForWorkspace(device.workspaceId) });
+});
+
+root.post("/api/phone/push/test", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  const result = await pushService.send(
+    {
+      title: "Command Center push is working",
+      body: "Background push notifications are enabled — alerts can reach this phone even when the tab is closed.",
+      tag: "cc-push-test",
+    },
+    device.workspaceId,
+  );
+  c.header("cache-control", "no-store");
+  return c.json({ ...result, subscriptions: pushService.countForWorkspace(device.workspaceId) });
+});
+
 root.post("/api/phone/decisions/:id/resolve", async (c) => {
   const device = phoneAuth(c);
   if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
@@ -363,6 +432,9 @@ root.post("/api/phone/decisions/:id/resolve", async (c) => {
 // API + MCP app for everything else
 root.route("/", apiApp);
 
+const pushMonitor = createPushMonitor({ store, workspaceId: localWorkspaceId, push: pushService });
+const stopPushMonitor = pushMonitor.start();
+
 serve({ fetch: root.fetch, port, hostname }, (info) => {
   const ips = lanIps();
   console.log("");
@@ -377,6 +449,9 @@ serve({ fetch: root.fetch, port, hostname }, (info) => {
   console.log(`  Workspace:    ${localWorkspaceName}`);
   console.log(`  Data:         ${dataFile}`);
   console.log(`  Token file:   ${tokenFile}  (the dashboard connects automatically)`);
+  console.log(
+    `  Web Push:     ${pushService.publicKey ? "ready (VAPID keys local; HTTPS phone page can subscribe)" : "disabled"}`,
+  );
   if (!process.env.BOOTSTRAP_SECRET) {
     console.log(`  Dev bootstrap secret: ${bootstrapSecret}`);
   }
@@ -385,6 +460,7 @@ serve({ fetch: root.fetch, port, hostname }, (info) => {
 
 function shutdown() {
   try {
+    stopPushMonitor();
     driver.close();
   } finally {
     process.exit(0);

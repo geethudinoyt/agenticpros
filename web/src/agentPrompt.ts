@@ -102,7 +102,7 @@ To call a tool, send:
 
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}'
 
-The tool's answer is a JSON string inside result.content[0].text; result.isError=true means the call failed — read the message and fix the arguments. Tools: list_projects, create_project, get_project, get_progress, submit_plan, add_task, start_task, complete_task, verify_task, block_task, reopen_task, post_update, request_permission, check_decision, wait_for_decision, get_inbox, wait_for_inbox, ack_message, register_session, heartbeat_session, report_rate_limit, end_session, list_sessions.
+The tool's answer is a JSON string inside result.content[0].text; result.isError=true means the call failed — read the message and fix the arguments. Tools: list_projects, create_project, get_project, get_progress, submit_plan, add_task, start_task, complete_task, verify_task, block_task, reopen_task, post_update, request_permission, check_decision, wait_for_decision, get_inbox, wait_for_inbox, reply_message, ack_message, register_session, heartbeat_session, report_rate_limit, end_session, list_sessions.
 
 ## Step 3 — Attach this repo and start working
 1. Call list_projects.
@@ -118,7 +118,7 @@ The tool's answer is a JSON string inside result.content[0].text; result.isError
 2. Call heartbeat_session whenever you start a task, switch tasks, resume, or finish a meaningful step — and at least every few minutes while working (status "working", taskId, note), including while you run long shell commands, builds or tests. The dashboard shows a connected session with no recent tool calls as "Connected"; only your heartbeats keep it "Working". Call end_session with a short summary when you stop.
 3. Call list_sessions at the start to see what other agents are doing across projects (the get_project result also lists active sessions). Prefer tasks nobody else is working on and never overwrite another session's work in progress.
 4. If an API rate limit or usage quota pauses you (for example a 5-hour or 24-hour window), call report_rate_limit with your sessionId, resetAt (ISO 8601 time when the limit renews, if known) or retryAfterMinutes, window (e.g. "5-hour window"), and a short message. Then stop cleanly. When you resume, call heartbeat_session with status "working" so the dashboard clears the paused notice.
-5. **User prompts from the phone/dashboard:** the user can send instructions at any time from the dashboard or paired phone. Call get_inbox (with project and your sessionId) at the start of every turn and again before you stop; if you are waiting or idle, call wait_for_inbox (long-polls up to 120 seconds and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled.
+5. **User prompts from the phone/dashboard:** the user can send instructions at any time from the dashboard or paired phone. Call get_inbox (with project and your sessionId) at the start of every turn and again before you stop; if you are waiting or idle, call wait_for_inbox (long-polls up to 120 seconds and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled. For longer work call reply_message with the messageId and a progress note/partial result or follow-up question first — the user sees the thread update on the dashboard and phone without reopening the prompt.
 6. Sessions, rate limits and reset times are shown to the user on the Agents page and as pause notices across the dashboard. Report them accurately — do not invent reset times.
 
 ## Rules the platform enforces
@@ -127,7 +127,7 @@ The tool's answer is a JSON string inside result.content[0].text; result.isError
 - Use add_task for newly discovered work, block_task with a reason when stuck, and reopen_task to send work back to todo.
 - Use request_permission for a decision, question or approval you genuinely need from the user. Only the user can resolve it. Right after request_permission, call wait_for_decision with its decisionId — it returns the moment the user clicks Approve / Deny / Send answer in the dashboard or paired phone (up to 120 seconds), so you can continue immediately. If it is still pending after the timeout, continue other work or stop and tell the user what you asked. You can also re-read the answer later with check_decision or wait_for_decision.
 - Use post_update for notable findings. Re-read get_project after the user answers or when another agent may have changed things.
-- Check get_inbox at the start of every turn (and before stopping). If the user sent a prompt from the dashboard or phone, act on it and call ack_message with a short note.
+- Check get_inbox at the start of every turn (and before stopping). If the user sent a prompt from the dashboard or phone, act on it; post interim updates with reply_message and close it with ack_message and a short note.
 - If the user has not said what to do next and the brief is ambiguous, ask one concise question before making large assumptions; otherwise proceed autonomously.
 - End your first reply with: what you connected, created or planned; the project slug; the computed progress; and anything waiting on the user.`;
 }

@@ -1,5 +1,6 @@
 import type {
   AgentMessage,
+  AgentMessageReply,
   AgentSession,
   Decision,
   DecisionKind,
@@ -132,6 +133,16 @@ function mapAgentMessage(r: Row): AgentMessage {
     createdAt: str(r.created_at),
     deliveredAt: r.delivered_at == null ? null : str(r.delivered_at),
     doneAt: r.done_at == null ? null : str(r.done_at),
+  };
+}
+
+function mapAgentMessageReply(r: Row): AgentMessageReply {
+  return {
+    id: str(r.id),
+    messageId: str(r.message_id),
+    workspaceId: str(r.workspace_id),
+    body: str(r.body),
+    createdAt: str(r.created_at),
   };
 }
 
@@ -659,6 +670,25 @@ export class SqlStore {
     );
   }
 
+  async addMessageReply(reply: AgentMessageReply): Promise<AgentMessageReply> {
+    await this.driver.run(
+      `INSERT INTO agent_message_replies (id, message_id, workspace_id, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [reply.id, reply.messageId, reply.workspaceId, reply.body, reply.createdAt],
+    );
+    return reply;
+  }
+
+  /** Replies for a set of prompts, oldest first within each prompt. */
+  async listRepliesForMessages(messageIds: string[]): Promise<AgentMessageReply[]> {
+    if (messageIds.length === 0) return [];
+    const marks = messageIds.map(() => "?").join(", ");
+    const rows = await this.driver.all<Row>(
+      `SELECT * FROM agent_message_replies WHERE message_id IN (${marks}) ORDER BY created_at ASC, rowid ASC`,
+      messageIds,
+    );
+    return rows.map(mapAgentMessageReply);
+  }
+
   /** Cheap fingerprint of everything the dashboard shows, for SSE refreshes. */
   async workspaceRevision(workspaceId: string): Promise<string> {
     const row = await this.driver.get<Record<string, unknown>>(
@@ -672,8 +702,12 @@ export class SqlStore {
         COALESCE((SELECT MAX(d.status || '|' || COALESCE(d.resolved_at, '')) FROM decisions d JOIN projects p ON p.id = d.project_id WHERE p.workspace_id = ?), '') AS decision_max,
         (SELECT COUNT(*) FROM projects p WHERE p.workspace_id = ?) AS project_count,
         (SELECT COUNT(*) FROM agent_messages m WHERE m.workspace_id = ?) AS message_count,
-        COALESCE((SELECT MAX(m.status || '|' || COALESCE(m.done_at, '') || '|' || m.ack_note) FROM agent_messages m WHERE m.workspace_id = ?), '') AS message_max`,
+        COALESCE((SELECT MAX(m.status || '|' || COALESCE(m.done_at, '') || '|' || m.ack_note) FROM agent_messages m WHERE m.workspace_id = ?), '') AS message_max,
+        (SELECT COUNT(*) FROM agent_message_replies r WHERE r.workspace_id = ?) AS reply_count,
+        COALESCE((SELECT MAX(r.created_at || '|' || r.body) FROM agent_message_replies r WHERE r.workspace_id = ?), '') AS reply_max`,
       [
+        workspaceId,
+        workspaceId,
         workspaceId,
         workspaceId,
         workspaceId,
@@ -698,6 +732,8 @@ export class SqlStore {
       row.project_count,
       row.message_count,
       row.message_max,
+      row.reply_count,
+      row.reply_max,
     ].join(":");
   }
 

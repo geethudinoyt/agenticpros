@@ -14,6 +14,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright-core";
 
 const root = resolve(import.meta.dirname, "..", "..");
@@ -302,9 +303,13 @@ try {
   const inbox2 = await tool("get_inbox", { project: "verify-demo" });
   const gotMsg = inbox2.messages.find((m) => m.body === "Dashboard prompt: verify the notes evidence");
   if (!gotMsg) fail(`dashboard prompt not in agent inbox: ${JSON.stringify(inbox2)}`);
+  await tool("reply_message", { messageId: gotMsg.id, body: "Found the notes evidence; checking links next." });
+  await page.waitForFunction(() => document.querySelector(".prompt-card .pmsg-reply")?.textContent?.includes("Found the notes evidence"), null, { timeout: 8000 });
+  const replyShownInComposer = (await page.locator(".prompt-card .pmsg-reply").count()) >= 1;
   await tool("ack_message", { messageId: gotMsg.id, note: "ack from e2e" });
   await page.waitForFunction(() => document.querySelector(".prompt-card")?.textContent?.includes("ack from e2e"), null, { timeout: 8000 });
-  R.projectPrompt = { sent: true, deliveredToAgent: true, ackShown: true };
+  if (!replyShownInComposer) fail("thread reply did not appear in the project prompt composer");
+  R.projectPrompt = { sent: true, deliveredToAgent: true, replyShown: true, ackShown: true };
 
   // flow 5b · task board view toggle, status filter from the Task mix bars, and back to list
   await page.getByRole("button", { name: "Board", exact: true }).click();
@@ -397,6 +402,13 @@ try {
   // flow 6b · activity full-text search (backend ?q= + UI input)
   await page.locator(".nav-item", { hasText: "Activity" }).first().click();
   await page.waitForSelector(".table tbody tr", { timeout: 8000 });
+  // The previous visit's type filter (Sessions & rate limits) was remembered and restored — clear it first.
+  const restoredTypeFilter = await page.locator('select[aria-label="Filter activity by type"]').inputValue();
+  if (restoredTypeFilter !== "all") {
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await page.waitForFunction(() => document.querySelector('select[aria-label="Filter activity by type"]')?.value === "all", null, { timeout: 5000 });
+  }
+  R.activityFilterRestored = { type: restoredTypeFilter };
   await page.locator(".activity-search").fill("SSE live update probe 42");
   await page.waitForFunction(
     () => {
@@ -407,6 +419,30 @@ try {
     { timeout: 6000 },
   );
   R.activitySearch = { rows: await page.locator(".table tbody tr").count(), filtered: true };
+
+  // flow 6b2 · saved activity filters: save the current filter, reload, clear, re-apply from the chip
+  await page.locator(".saved-filters-row").getByRole("button", { name: /Save filter/i }).click();
+  await page.locator(".saved-filter-form input").fill("SSE probe saved");
+  await page.locator(".saved-filter-form").getByRole("button", { name: "Save", exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".saved-filter-chip")].some((c) => c.textContent?.includes("SSE probe saved")), null, { timeout: 5000 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".saved-filter-chip", { timeout: 10000 });
+  await page.waitForFunction(() => (document.querySelector(".activity-search"))?.value === "SSE live update probe 42", null, { timeout: 8000 });
+  const restoredLastFilter = await page.locator(".activity-search").inputValue();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.waitForFunction(() => (document.querySelector(".activity-search"))?.value === "", null, { timeout: 5000 });
+  await page.locator(".saved-filter-apply", { hasText: "SSE probe saved" }).click();
+  await page.waitForFunction(() => {
+    const input = document.querySelector(".activity-search");
+    const rows = [...document.querySelectorAll(".table tbody tr .td-message")];
+    return input && input.value === "SSE live update probe 42" && rows.length > 0 && rows.every((r) => r.textContent?.includes("SSE live update probe"));
+  }, null, { timeout: 8000 });
+  R.savedFilter = {
+    restoredLastFilter,
+    saved: true,
+    persistedAfterReload: (await page.locator(".saved-filter-chip").count()) >= 1,
+    reapplied: true,
+  };
 
   // flow 6c · companion CLI (dist/command-center.mjs): status / prompt / messages / spawn
   const cliEnv = { ...process.env, CC_URL: base, CC_TOKEN: token };
@@ -422,6 +458,56 @@ try {
   const cliDoctor = cli("doctor");
   if (cliDoctor.status !== 0 || !cliDoctor.stdout.includes("reachable")) fail(`cli doctor failed: ${cliDoctor.stderr || cliDoctor.stdout}`);
   R.cli = { status: true, prompt: true, messages: true, spawn: true, doctor: true };
+
+  // flow 6d · pin a project from the sidebar: it moves to the top and survives a reload
+  await page.locator(".nav-item", { hasText: "Overview" }).first().click();
+  await page.waitForSelector(".side-project-wrap", { timeout: 8000 });
+  const wraps = page.locator(".side-project-wrap");
+  const wrapCount = await wraps.count();
+  if (wrapCount < 2) fail(`need at least 2 projects to test pinning, got ${wrapCount}`);
+  const lastWrap = wraps.nth(wrapCount - 1);
+  const pinSlug = await lastWrap.getAttribute("data-project");
+  await lastWrap.locator(".side-pin").click();
+  await page.waitForFunction((slug) => {
+    const first = document.querySelector(".side-project-wrap");
+    return first && first.getAttribute("data-project") === slug && first.getAttribute("data-pinned") === "true";
+  }, pinSlug, { timeout: 5000 });
+  const pinnedFromSidebar = await page.evaluate(() => JSON.parse(localStorage.getItem("cc_pinned_projects") || "[]"));
+  const firstPinnedAfterClick = await wraps.first().getAttribute("data-project");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".side-project-wrap", { timeout: 10000 });
+  await page.waitForFunction((slug) => document.querySelector(".side-project-wrap")?.getAttribute("data-project") === slug, pinSlug, { timeout: 8000 });
+  const firstPinnedAfterReload = await page.locator(".side-project-wrap").first().getAttribute("data-project");
+  const firstPinnedFlag = await page.locator(".side-project-wrap").first().getAttribute("data-pinned");
+  if (firstPinnedAfterReload !== pinSlug || firstPinnedFlag !== "true" || !pinnedFromSidebar.includes(pinSlug)) {
+    fail(`pin flow broken: ${JSON.stringify({ pinSlug, pinnedFromSidebar, firstPinnedAfterClick, firstPinnedAfterReload, firstPinnedFlag })}`);
+  }
+  // unpin again and confirm normal ordering returns
+  await page.locator(".side-project-wrap").first().locator(".side-pin").click();
+  await page.waitForFunction((slug) => {
+    const first = document.querySelector(".side-project-wrap");
+    return first && first.getAttribute("data-pinned") !== "true";
+  }, pinSlug, { timeout: 5000 });
+  R.pins = { pinSlug, movedToTop: firstPinnedAfterClick === pinSlug, persistedAfterReload: true, unpinWorks: true };
+
+  // flow 6e · per-session health alert: a working agent that stops heartbeating shows the stale banner, clears on check-in
+  const staleSess = await tool("register_session", { agent: "Stale Check Agent", project: "taskflow", note: "running a long migration" });
+  const staleId = staleSess.id;
+  const rawDb = new DatabaseSync(dataFile);
+  rawDb.exec("PRAGMA busy_timeout = 5000");
+  rawDb.prepare("UPDATE agent_sessions SET last_seen_at = ? WHERE id = ?").run(new Date(Date.now() - 12 * 60_000).toISOString(), staleId);
+  rawDb.close();
+  await page.locator(".nav-item", { hasText: "Agents" }).first().click();
+  await page.waitForSelector(".health-banner", { timeout: 12000 });
+  const healthText = (await page.locator(".health-banner").innerText()).replace(/\s+/g, " ").trim();
+  if (!healthText.includes("Stale Check Agent") || !healthText.includes("stopped checking in")) {
+    fail(`health banner missing the stale agent: ${healthText}`);
+  }
+  const staleCount = await page.locator(".health-banner").getAttribute("data-stale-count");
+  await tool("heartbeat_session", { sessionId: staleId, status: "working", note: "still working — back online" });
+  await page.waitForFunction(() => !document.querySelector(".health-banner"), null, { timeout: 10000 });
+  await tool("end_session", { sessionId: staleId, summary: "health check done" });
+  R.healthAlert = { bannerShown: true, staleCount: Number(staleCount), clearedAfterHeartbeat: true };
 
   // flow 7 · Connect agents page: harness catalog covers every named IDE, searchable, with real snippets
   await page.goto(`${base}/app/#/connect`, { waitUntil: "domcontentloaded" });

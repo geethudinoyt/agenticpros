@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { CompletionChart, Ring, StatusBars } from "../charts";
-import { IconBots, IconCopy, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
+import { IconBots, IconCopy, IconDownload, IconLayers, IconPlug, IconSpark, IconStar } from "../icons";
 import { DecisionCard, EmptyNote, GoalCard, StatusPill } from "../ui";
 import { AgentAvatar } from "../visuals";
 import type { AgentMessageView, ProjectDetail, TaskStatus } from "../types";
@@ -32,6 +32,8 @@ export function ProjectView({
   detail,
   token,
   liveTick = 0,
+  pinned = false,
+  onTogglePin,
   onResolve,
   onVerify,
   onCancel,
@@ -41,6 +43,8 @@ export function ProjectView({
   detail: ProjectDetail;
   token: string;
   liveTick?: number;
+  pinned?: boolean;
+  onTogglePin?: () => void;
   onResolve: (
     id: string,
     status: "approved" | "denied" | "answered",
@@ -177,6 +181,16 @@ export function ProjectView({
         }
         sub={<BriefText brief={project.brief} />}
       >
+        {onTogglePin && (
+          <button
+            className={`btn btn-ghost btn-pin ${pinned ? "is-pinned" : ""}`}
+            onClick={onTogglePin}
+            aria-pressed={pinned}
+            title={pinned ? "Unpin this project from the top of the sidebar" : "Pin this project to the top of the sidebar"}
+          >
+            <IconStar size={14} filled={pinned} /> {pinned ? "Pinned" : "Pin"}
+          </button>
+        )}
         <button className="btn btn-ghost" onClick={() => void copyHandoff()} title="Copy a ready-to-paste prompt for starting another agent session on this project">
           <IconCopy size={14} /> {promptCopied ? "Copied!" : "Copy task prompt"}
         </button>
@@ -490,6 +504,16 @@ export function ProjectView({
                       <time title={formatDateTime(m.createdAt)}>{timeAgo(m.createdAt)}</time>
                     </div>
                     <p className="pmsg-body">{m.body}</p>
+                    {m.replies.length > 0 && (
+                      <div className="pmsg-replies">
+                        {m.replies.map((r) => (
+                          <div className="pmsg-reply" key={r.id}>
+                            <span className="pmsg-reply-who">Agent replied · {timeAgo(r.createdAt)}</span>
+                            {r.body}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {m.ackNote && <p className="pmsg-note">Agent note: {m.ackNote}</p>}
                   </div>
                 ))}

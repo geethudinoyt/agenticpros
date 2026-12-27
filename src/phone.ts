@@ -112,6 +112,7 @@ export interface PhoneState {
     createdAt: string;
     projectName: string | null;
     sessionAgent: string | null;
+    replies: Array<{ id: string; body: string; createdAt: string }>;
   }>;
   activity: Array<{ type: string; message: string; project: string; createdAt: string }>;
 }
@@ -181,6 +182,7 @@ export async function buildPhoneState(store: SqlStore, workspaceId: string): Pro
       createdAt: m.createdAt,
       projectName: m.project?.name ?? null,
       sessionAgent: m.sessionAgent,
+      replies: m.replies.map((r) => ({ id: r.id, body: r.body, createdAt: r.createdAt })),
     })),
     activity: ov.recentActivity.slice(0, 8).map((e) => ({
       type: e.type,

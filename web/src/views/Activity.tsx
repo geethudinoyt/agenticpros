@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, api } from "../api";
-import { IconActivity, IconAlert, IconDownload, IconRefresh } from "../icons";
+import { IconActivity, IconAlert, IconDownload, IconRefresh, IconStar } from "../icons";
 import { EmptyNote } from "../ui";
 import type { ActivityItem, ProjectSummary } from "../types";
 import { EVENT_LABEL, downloadCsv, eventTone, formatDateTime } from "../utils";
@@ -30,6 +30,45 @@ export const TYPE_GROUPS: Array<{ key: string; label: string; types: string[] }>
   { key: "sessions", label: "Sessions & rate limits", types: ["rate_limit"] },
 ];
 
+interface SavedActivityFilter {
+  id: string;
+  name: string;
+  project: string;
+  type: string;
+  q: string;
+}
+
+const SAVED_FILTER_KEY = "cc_activity_filters";
+const LAST_FILTER_KEY = "cc_activity_last";
+
+function loadLastFilter(): { project: string; type: string; q: string } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_FILTER_KEY) ?? "{}") as Record<string, unknown>;
+    return {
+      project: typeof raw.project === "string" ? raw.project : "",
+      type: typeof raw.type === "string" ? raw.type : "all",
+      q: typeof raw.q === "string" ? raw.q : "",
+    };
+  } catch {
+    return { project: "", type: "all", q: "" };
+  }
+}
+
+function loadSavedFilters(): SavedActivityFilter[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_FILTER_KEY) ?? "[]") as unknown;
+    if (Array.isArray(raw)) {
+      return raw.filter(
+        (f): f is SavedActivityFilter =>
+          !!f && typeof f === "object" && typeof (f as SavedActivityFilter).id === "string" && typeof (f as SavedActivityFilter).name === "string",
+      );
+    }
+  } catch {
+    /* ignore corrupt storage */
+  }
+  return [];
+}
+
 export function ActivityView({
   token,
   liveTick = 0,
@@ -46,8 +85,9 @@ export function ActivityView({
   onOpenProject: (slug: string) => void;
 }) {
   const PAGE = 200;
-  const [projectFilter, setProjectFilter] = useState(initialProject ?? "");
-  const [typeFilter, setTypeFilter] = useState("all");
+  const restored = useMemo(loadLastFilter, []);
+  const [projectFilter, setProjectFilter] = useState(initialProject ?? restored.project);
+  const [typeFilter, setTypeFilter] = useState(restored.type);
   const [events, setEvents] = useState<ActivityItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -55,17 +95,80 @@ export function ActivityView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
-  const [search, setSearch] = useState("");
-  const [searchQ, setSearchQ] = useState("");
+  const [search, setSearch] = useState(restored.q);
+  const [searchQ, setSearchQ] = useState(restored.q);
+  const [savedFilters, setSavedFilters] = useState<SavedActivityFilter[]>(loadSavedFilters);
+  const [savingFilter, setSavingFilter] = useState(false);
+  const [filterName, setFilterName] = useState("");
 
+  const lastInitialProject = useRef<string | undefined>(initialProject);
   useEffect(() => {
-    setProjectFilter(initialProject ?? "");
+    if (initialProject !== lastInitialProject.current) {
+      lastInitialProject.current = initialProject;
+      setProjectFilter(initialProject ?? "");
+    }
   }, [initialProject]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setSearchQ(search.trim()), 250);
     return () => window.clearTimeout(t);
   }, [search]);
+
+  // Remember the last filter so returning to Activity restores the same view.
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LAST_FILTER_KEY,
+        JSON.stringify({ project: projectFilter, type: typeFilter, q: searchQ }),
+      );
+    } catch {
+      /* ignore quota/private mode */
+    }
+  }, [projectFilter, typeFilter, searchQ]);
+
+  function persistSavedFilters(next: SavedActivityFilter[]) {
+    setSavedFilters(next);
+    try {
+      localStorage.setItem(SAVED_FILTER_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore quota/private mode */
+    }
+  }
+
+  function defaultFilterName(): string {
+    const proj = projects.find((p) => p.project.slug === projectFilter)?.project.name;
+    const grp = TYPE_GROUPS.find((g) => g.key === typeFilter)?.label;
+    const parts = [proj, grp && typeFilter !== "all" ? grp : null, searchQ ? `"${searchQ}"` : null].filter(Boolean);
+    return parts.join(" · ").slice(0, 48) || "Activity filter";
+  }
+
+  function saveCurrentFilter(e: FormEvent) {
+    e.preventDefault();
+    const name = filterName.trim() || defaultFilterName();
+    const next = [
+      { id: `f${Date.now().toString(36)}`, name, project: projectFilter, type: typeFilter, q: searchQ },
+      ...savedFilters,
+    ].slice(0, 12);
+    persistSavedFilters(next);
+    setFilterName("");
+    setSavingFilter(false);
+  }
+
+  function applySavedFilter(f: SavedActivityFilter) {
+    setProjectFilter(f.project ?? "");
+    setTypeFilter(f.type ?? "all");
+    setSearch(f.q ?? "");
+    setSearchQ((f.q ?? "").trim());
+  }
+
+  function resetFilters() {
+    setProjectFilter("");
+    setTypeFilter("all");
+    setSearch("");
+    setSearchQ("");
+  }
+
+  const hasActiveFilter = !!projectFilter || typeFilter !== "all" || !!searchQ.trim();
 
   useEffect(() => {
     let stop = false;
@@ -211,6 +314,66 @@ export function ActivityView({
           <div>{error}</div>
         </div>
       )}
+
+      <div className="saved-filters-row">
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => setSavingFilter((v) => !v)}
+          disabled={!hasActiveFilter && !savingFilter}
+          title={hasActiveFilter ? "Save the current search + filters as a reusable chip" : "Set a project, type or search first"}
+        >
+          <IconStar size={13} /> Save filter
+        </button>
+        {hasActiveFilter && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>
+            Clear filters
+          </button>
+        )}
+        {savedFilters.map((f) => {
+          const active =
+            f.project === projectFilter && f.type === typeFilter && (f.q ?? "") === searchQ;
+          return (
+            <span key={f.id} className={`saved-filter-chip ${active ? "active" : ""}`}>
+              <button
+                type="button"
+                className="saved-filter-apply"
+                onClick={() => applySavedFilter(f)}
+                title={`Apply saved filter: ${f.name}`}
+              >
+                {f.name}
+              </button>
+              <button
+                type="button"
+                className="saved-filter-remove"
+                onClick={() => persistSavedFilters(savedFilters.filter((x) => x.id !== f.id))}
+                aria-label={`Remove saved filter ${f.name}`}
+                title="Remove saved filter"
+              >
+                ×
+              </button>
+            </span>
+          );
+        })}
+        {savingFilter && (
+          <form className="saved-filter-form" onSubmit={saveCurrentFilter}>
+            <input
+              className="input input-sm"
+              autoFocus
+              placeholder="Name this filter…"
+              value={filterName}
+              onChange={(e) => setFilterName(e.target.value)}
+              aria-label="Saved filter name"
+            />
+            <button type="submit" className="btn btn-primary btn-sm">
+              Save
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSavingFilter(false)}>
+              Cancel
+            </button>
+          </form>
+        )}
+      </div>
 
       <section className="card table-card">
         <div className="table-scroll">

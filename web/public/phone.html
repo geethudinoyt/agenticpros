@@ -107,6 +107,9 @@
   .msg-pill.delivered { color:#b3c0ff; background:rgba(165,180,255,.14); }
   .msg-pill.done { color:#7fdfb4; background:rgba(99,210,155,.14); }
   .notif-state { font-size:11px; line-height:1.5; color:#8b919c; margin:-4px 0 12px; }
+  .msg-replies { margin:5px 0 2px 8px; padding-left:8px; border-left:2px solid #2b3140; display:flex; flex-direction:column; gap:4px; }
+  .msg-reply { font-size:11.5px; line-height:1.45; color:#c9d4e4; }
+  .msg-reply-who { display:block; font-size:9.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:#8fb8e6; margin-bottom:1px; }
   .section-title { font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); margin:0 0 8px; }
 </style>
 </head>
@@ -143,6 +146,9 @@
     <button id="sysNotifBtn" class="btn alert-btn hidden" style="margin-top:-4px">🔔 Enable system notifications</button>
     <button id="testAlert" class="btn alert-btn hidden" style="margin-top:-4px">Send test alert</button>
     <div id="notifState" class="notif-state hidden" role="status"></div>
+    <button id="pushBtn" class="btn alert-btn hidden" style="margin-top:-4px">Enable background push</button>
+    <button id="pushTestBtn" class="btn alert-btn hidden" style="margin-top:-4px">Send push test</button>
+    <div id="pushState" class="notif-state hidden" role="status"></div>
     <audio id="keepAlive" loop playsinline preload="auto" style="display:none" aria-hidden="true"></audio>
     <div class="card" id="promptCard">
       <h2>Send a prompt to your agents</h2>
@@ -164,7 +170,7 @@
     </div>
     <div id="alertsHere"></div>
     <div id="content"></div>
-    <p class="foot">Private by design: data lives in the engine on your computer.<br/>Keep this tab open (or add it to your home screen) — alerts keep working while you use other apps. Closing the browser stops alerts on plain Wi-Fi HTTP.</p>
+    <p class="foot">Private by design: data lives in the engine on your computer.<br/>Keep this tab open (or add it to your home screen) · alerts keep working while you use other apps. On an HTTPS link, <b>Enable background push</b> also delivers alerts while this tab is closed. Plain Wi-Fi HTTP cannot do that.</p>
   </section>
 </div>
 
@@ -190,6 +196,8 @@
   var streamCtrl = null;
   var streamRetry = null;
   var knownMsgStatus = {};
+  var knownStale = {};
+  var pushSubscribed = false;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -312,6 +320,72 @@
       try { new Notification(title, opts); } catch (e) {}
     }
   }
+  /* ------------------- background Web Push (HTTPS only) -------------------- */
+  function pushSupported() {
+    return !!(window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+  }
+  function urlBase64ToUint8Array(base64String) {
+    var padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    var raw = atob(base64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function updatePushUi() {
+    var btn = $("pushBtn"), testBtn = $("pushTestBtn"), state = $("pushState");
+    if (!pushSupported()) { show(btn, false); show(testBtn, false); show(state, false); return; }
+    var perm = Notification.permission;
+    if (pushSubscribed) {
+      state.textContent = "Background push: on - alerts reach this phone even when this tab is closed (browser push relay, encrypted payload).";
+      show(btn, false); show(testBtn, true);
+    } else if (perm === "denied") {
+      state.textContent = "Background push: off - notifications are blocked in this browser's site settings. Allow them, then reload.";
+      show(btn, false); show(testBtn, false);
+    } else {
+      state.textContent = perm === "granted"
+        ? "Background push: off - tap to subscribe this phone for alerts while the tab is closed."
+        : "Background push: optional - allows alerts even when the tab is closed. Tap to allow notifications and subscribe.";
+      btn.textContent = "Enable background push (closed-tab alerts)";
+      show(btn, true); show(testBtn, false);
+    }
+    show(state, true);
+  }
+  async function subscribePush() {
+    if (!pushSupported() || Notification.permission !== "granted") return false;
+    swReg = await swReady();
+    if (!swReg || !swReg.pushManager) return false;
+    var sub = await swReg.pushManager.getSubscription();
+    if (!sub) {
+      var keyRes = await api("/api/phone/push/key");
+      if (!keyRes || !keyRes.publicKey) return false;
+      sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey) });
+    }
+    var payload = sub.toJSON ? sub.toJSON() : sub;
+    await api("/api/phone/push/subscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    pushSubscribed = true;
+    updatePushUi();
+    return true;
+  }
+  async function enableBackgroundPush() {
+    if (!pushSupported()) { updatePushUi(); return; }
+    if (Notification.permission === "default") {
+      try { await Notification.requestPermission(); } catch (e) {}
+    }
+    if (Notification.permission !== "granted") { updatePushUi(); updateNotifUi(); return; }
+    try {
+      var ok = await subscribePush();
+      if (ok) {
+        alerts.unshift({ title: "Background push is on", body: "Alerts will now arrive even when this tab is closed or the phone is locked.", at: Date.now() });
+        alerts = alerts.slice(0, 20);
+        renderAlerts();
+      }
+    } catch (e) {
+      $("pushState").textContent = "Background push could not be enabled: " + ((e && e.message) || String(e));
+      show($("pushState"), true);
+    }
+    updateNotifUi(); updateAlertBtn(); updatePushUi();
+  }
   function updateNotifUi() {
     var btn = $("sysNotifBtn"), state = $("notifState");
     var supported = "Notification" in window;
@@ -353,6 +427,7 @@
       renderAlerts();
       notifySystem(title, body);
       if (alertsEnabled) sound();
+      try { await subscribePush(); } catch (e) {}
     }
   }
   function notify(title, body) {
@@ -401,6 +476,8 @@
     notify("Alerts are on", "You will be notified when an agent needs approval, hits a rate limit, or a project reaches 100%. Background keep-alive is running — switch apps freely, just keep this tab open.");
     if ("Notification" in window && Notification.permission === "granted") {
       notifySystem("System notifications are activated", "Command Center alerts are now delivered as system notifications.");
+      try { await subscribePush(); } catch (e) {}
+      updatePushUi();
     }
   }
 
@@ -429,6 +506,9 @@
           (m.projectName ? '<span>' + esc(m.projectName) + '</span>' : '<span>All agents</span>') +
           (m.sessionAgent ? '<span>· ' + esc(m.sessionAgent) + '</span>' : '') +
           '<span>· ' + timeAgo(m.createdAt) + '</span></div>' +
+          ((m.replies && m.replies.length) ? '<div class="msg-replies">' + m.replies.map(function (r) {
+            return '<div class="msg-reply"><span class="msg-reply-who">Agent replied · ' + timeAgo(r.createdAt) + '</span>' + esc(r.body) + '</div>';
+          }).join('') + '</div>' : '') +
           (m.ackNote ? '<div class="msg-meta" style="color:#8fb8e6">Agent note: ' + esc(m.ackNote) + '</div>' : '') +
           '</div>';
       }).join("");
@@ -484,9 +564,13 @@
     s.pendingDecisions.forEach(function (d) { pending[d.id] = 1; });
     s.rateLimited.forEach(function (r) { rate[r.agent + "|" + (r.projectName || "") + "|" + (r.resetAt || "")] = 1; });
     s.projects.forEach(function (p) { nowStatus[p.slug] = p.status; });
+    var staleNow = {};
+    (s.sessions || []).forEach(function (a) {
+      if (a.isStale && (a.status === "working" || a.status === "waiting")) staleNow[a.id] = 1;
+    });
     if (!initialized) {
       initialized = true; knownDecisions = pending; knownRate = rate; prevStatus = nowStatus;
-      knownMsgStatus = {};
+      knownMsgStatus = {}; knownStale = staleNow;
       (s.messages || []).forEach(function (m) { knownMsgStatus[m.id] = m.status; });
       return;
     }
@@ -509,6 +593,12 @@
       }
       knownMsgStatus[m.id] = m.status;
     });
+    (s.sessions || []).forEach(function (a) {
+      if (staleNow[a.id] && !knownStale[a.id]) {
+        notify("Agent stopped checking in", a.agent + (a.projectName ? " A� " + a.projectName : "") + " has not sent a heartbeat for over 5 minutes. Open the dashboard or send it a prompt to check what it is doing.");
+      }
+    });
+    knownStale = staleNow;
     knownDecisions = pending; knownRate = rate; prevStatus = nowStatus;
   }
 
@@ -590,13 +680,47 @@
   function enterMain() {
     show($("pair"), false); show($("main"), true);
     initialized = false; lastState = null; knownMsgStatus = {}; stopPolling(); connectStream(); poll();
-    if (window.isSecureContext) swReady().then(function () { updateNotifUi(); });
+    if (window.isSecureContext) {
+      swReady().then(function () {
+        updateNotifUi();
+        updatePushUi();
+        if (pushSupported() && Notification.permission === "granted") {
+          subscribePush().catch(function () {});
+        }
+      });
+    } else {
+      updatePushUi();
+    }
   }
 
   $("claimBtn").addEventListener("click", function () { claim($("code").value); });
   $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") claim($("code").value); });
   $("alertBtn").addEventListener("click", function () { enableAlerts().catch(function () {}); });
   $("sysNotifBtn").addEventListener("click", function () { enableSystemNotifications().catch(function () {}); });
+  $("pushBtn").addEventListener("click", function () { enableBackgroundPush().catch(function () {}); });
+  $("pushTestBtn").addEventListener("click", function () {
+    var b = $("pushTestBtn");
+    b.disabled = true;
+    api("/api/phone/push/test", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      .then(function (r) {
+        b.disabled = false;
+        $("pushState").textContent = "Test push requested: sent " + r.sent + ", failed " + r.failed + (r.removed ? ", removed " + r.removed + " expired" : "") + ". It should appear as a system notification within a few seconds.";
+        show($("pushState"), true);
+      })
+      .catch(function (err) {
+        b.disabled = false;
+        $("pushState").textContent = "Test push failed: " + ((err && err.message) || String(err));
+        show($("pushState"), true);
+      });
+  });
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "command-center-push") {
+        if (pollTimer) clearTimeout(pollTimer);
+        poll();
+      }
+    });
+  }
   $("promptSend").addEventListener("click", function () {
     var text = $("promptText").value.trim();
     if (!text) { $("promptText").focus(); return; }

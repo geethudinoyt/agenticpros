@@ -230,6 +230,7 @@ export interface AgentMessageView {
   doneAt: string | null;
   project: ProjectRef | null;
   sessionAgent: string | null;
+  replies: Array<{ id: string; body: string; createdAt: string }>;
 }
 
 export interface ProjectDetail {

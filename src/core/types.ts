@@ -132,6 +132,14 @@ export interface AgentMessage {
   doneAt: string | null;
 }
 
+export interface AgentMessageReply {
+  id: string;
+  messageId: string;
+  workspaceId: string;
+  body: string;
+  createdAt: string;
+}
+
 export type SessionStatus = "working" | "idle" | "waiting" | "rate_limited" | "stopped";
 
 export interface AgentSession {
