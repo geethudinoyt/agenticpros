@@ -153,6 +153,26 @@ export function resetTimeText(iso: string | null, now = Date.now()): string {
   return `${label} (in ${formatDuration(remaining)})`;
 }
 
+/** Short remaining time until an ISO timestamp, e.g. "2h 18m" or "reset". */
+export function remainingCompact(iso: string | null, now = Date.now()): string {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "—";
+  const ms = t - now;
+  if (ms <= 0) return "reset";
+  return formatDuration(ms);
+}
+
+/** Compact elapsed time since an ISO timestamp, e.g. "12m", "2h 5m". */
+export function sinceCompact(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "—";
+  const ms = now - t;
+  if (ms < 45_000) return "now";
+  return formatDuration(ms);
+}
+
 export {
   timeAgo,
   formatPct,

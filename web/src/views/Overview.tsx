@@ -1,6 +1,7 @@
-import { ActivityBars, CompletionChart } from "../charts";
+import { ActivityBars, CompletionChart, Ring } from "../charts";
 import { IconActivity, IconAlert, IconArrowRight, IconArrowUpRight, IconBots, IconCheck, IconClock, IconCopy, IconFolder, IconLock, IconPlug, IconPlus, IconShield, IconSpark } from "../icons";
 import { DecisionCard, EmptyNote, StatusPill } from "../ui";
+import { AgentAvatar, ClaimBar, MiniStack, seriesFromHistory, Sparkline } from "../visuals";
 import type { ProjectSummary, SessionView, WorkspaceOverview } from "../types";
 import { SESSION_STATUS_LABEL, eventTone, formatDateTime, formatPct, resetTimeText, timeAgo } from "../utils";
 import { PageHead, Kpi } from "./shared";
@@ -8,30 +9,69 @@ import { PageHead, Kpi } from "./shared";
 export function ProjectCard({
   summary,
   onOpen,
+  days,
 }: {
   summary: ProjectSummary;
   onOpen: () => void;
+  days?: number;
 }) {
-  const { project, progress, pendingDecisions, lastActivityAt } = summary;
+  const { project, progress, pendingDecisions, lastActivityAt, goals, trend } = summary;
   const done = progress.counts.done + progress.counts.verified;
+  const goalList = goals ?? [];
   return (
-    <button className="card project-card" onClick={onOpen} type="button">
+    <button className={`card project-card status-${project.status}`} onClick={onOpen} type="button">
       <div className="pc-top">
-        <span className="pc-name">{project.name}</span>
-        <StatusPill status={project.status} />
+        <div className="pc-ident">
+          <span className="pc-ring">
+            <Ring percent={progress.percent} verifiedPercent={progress.verifiedPercent} size={52} stroke={6} />
+            <span className="pc-ring-label">{Math.round(progress.percent)}</span>
+          </span>
+          <div className="pc-ident-text">
+            <span className="pc-name">{project.name}</span>
+            <span className="pc-statusline">
+              <StatusPill status={project.status} />
+              <span className="pc-slug">/{project.slug}</span>
+            </span>
+          </div>
+        </div>
+        <span className="pc-pct">
+          {formatPct(progress.percent)}
+          <i>%</i>
+        </span>
       </div>
       <p className="pc-brief">{project.brief || "No brief yet — open the project and add one."}</p>
-      <div className="pc-progress">
-        <div className="pc-progress-top">
-          <span className="pc-pct">{formatPct(progress.percent)}%</span>
-          <span className="pc-verified">{formatPct(progress.verifiedPercent)}% verified</span>
+      {goalList.length > 0 && (
+        <div className="pc-goals">
+          {goalList.slice(0, 3).map((g) => (
+            <div className="pc-goal" key={g.id}>
+              <span className="pc-goal-title">{g.title}</span>
+              <span className="pc-goal-track">
+                <i className="pc-goal-claimed" style={{ width: `${g.percent}%` }} />
+                <i className="pc-goal-verified" style={{ width: `${g.verifiedPercent}%` }} />
+              </span>
+              <span className="pc-goal-pct">{Math.round(g.percent)}%</span>
+            </div>
+          ))}
+          {goalList.length > 3 && <span className="pc-goal-more">+{goalList.length - 3} more goals</span>}
         </div>
-        <div className="goal-bar">
-          <span
-            className="bar-claimed"
-            style={{ width: `${Math.max(0, progress.percent - progress.verifiedPercent)}%` }}
-          />
-          <span className="bar-verified" style={{ width: `${progress.verifiedPercent}%` }} />
+      )}
+      <div className="pc-viz">
+        <div className="pc-spark">
+          {trend ? (
+            <Sparkline claimed={trend.claimed} verified={trend.verified} width={132} height={34} />
+          ) : (
+            <Sparkline claimed={[]} width={132} height={34} />
+          )}
+          <span className="pc-spark-cap">{trend ? `trend · last ${days ?? 14} days` : "no history yet"}</span>
+        </div>
+        <div className="pc-verify">
+          <span>
+            <i className="dot-swatch" style={{ background: "#63d29b" }} /> {formatPct(progress.verifiedPercent)}% verified
+          </span>
+          <span>
+            <i className="dot-swatch" style={{ background: "#a5b4ff" }} />{" "}
+            {formatPct(Math.max(0, progress.percent - progress.verifiedPercent))}% claimed
+          </span>
         </div>
       </div>
       <div className="pc-metrics">
@@ -253,6 +293,9 @@ export function OverviewView({
     (b.lastActivityAt ?? b.project.updatedAt).localeCompare(a.lastActivityAt ?? a.project.updatedAt),
   );
   const attention = totals.pendingDecisions + totals.blockedTasks;
+  const claimedSeries = seriesFromHistory(overview.history, "percent", 26);
+  const verifiedSeries = seriesFromHistory(overview.history, "verifiedPercent", 26);
+  const liveSessions = overview.sessions.sessions.filter((s) => s.status !== "stopped");
 
   return (
     <>
@@ -309,6 +352,16 @@ export function OverviewView({
           value={String(totals.projects)}
           sub={`${totals.active} active · ${totals.planning} planning · ${totals.complete} complete`}
           icon={<IconFolder size={16} />}
+          visual={
+            <MiniStack
+              height={5}
+              segments={[
+                { value: totals.active, color: "#a5b4ff", label: `${totals.active} active` },
+                { value: totals.planning, color: "#5b6472", label: `${totals.planning} planning` },
+                { value: totals.complete, color: "#63d29b", label: `${totals.complete} complete` },
+              ]}
+            />
+          }
         />
         <Kpi
           label="Claimed progress"
@@ -316,6 +369,7 @@ export function OverviewView({
           sub={`${totals.completedWeight} of ${totals.totalWeight} weighted points`}
           icon={<IconActivity size={16} />}
           tone="accent"
+          visual={<Sparkline claimed={claimedSeries} verified={verifiedSeries} width={190} height={30} />}
         />
         <Kpi
           label="Verified"
@@ -323,6 +377,7 @@ export function OverviewView({
           sub={`${totals.verifiedWeight} of ${totals.totalWeight} points checked`}
           icon={<IconShield size={16} />}
           tone="green"
+          visual={<ClaimBar percent={totals.percent} verifiedPercent={totals.verifiedPercent} height={6} />}
         />
         <Kpi
           label="Needs attention"
@@ -330,6 +385,13 @@ export function OverviewView({
           sub={`${totals.pendingDecisions} waiting for you · ${totals.blockedTasks} blocked`}
           icon={<IconAlert size={16} />}
           tone={attention > 0 ? "amber" : undefined}
+          visual={
+            <div className="kpi-chips">
+              {totals.pendingDecisions > 0 && <span className="kpi-chip amber">{totals.pendingDecisions} waiting</span>}
+              {totals.blockedTasks > 0 && <span className="kpi-chip red">{totals.blockedTasks} blocked</span>}
+              {attention === 0 && <span className="kpi-chip green">Nothing blocked</span>}
+            </div>
+          }
         />
         <Kpi
           label="Active sessions"
@@ -337,6 +399,15 @@ export function OverviewView({
           sub={`${overview.sessions.summary.rateLimited} rate limited · ${overview.sessions.summary.working} working`}
           icon={<IconBots size={16} />}
           tone={overview.sessions.summary.rateLimited > 0 ? "amber" : "accent"}
+          visual={
+            <div className="kpi-avatars">
+              {liveSessions.slice(0, 6).map((s) => (
+                <AgentAvatar key={s.id} name={s.agent} size={24} status={s.status} />
+              ))}
+              {liveSessions.length > 6 && <span className="kpi-more">+{liveSessions.length - 6}</span>}
+              {liveSessions.length === 0 && <span className="kpi-chip">No live agents</span>}
+            </div>
+          }
         />
       </div>
 
@@ -389,6 +460,7 @@ export function OverviewView({
               <ProjectCard
                 key={s.project.id}
                 summary={s}
+                days={overview.windowDays}
                 onOpen={() => onOpenProject(s.project.slug)}
               />
             ))}
@@ -413,9 +485,9 @@ export function OverviewView({
                 </button>
               </div>
               <ul className="mini-sessions">
-                {overview.sessions.sessions.slice(0, 4).map((s) => (
-                  <li key={s.id}>
-                    <span className={`sess-dot sess-dot-${s.status}`} />
+                {overview.sessions.sessions.slice(0, 5).map((s) => (
+                  <li key={s.id} className={`mini-sess mini-sess-${s.status}`}>
+                    <AgentAvatar name={s.agent} size={30} status={s.status} />
                     <div className="mini-sess-body">
                       <p>
                         <strong>{s.agent}</strong>
@@ -432,7 +504,9 @@ export function OverviewView({
                       <span>
                         {s.status === "rate_limited"
                           ? `Paused by rate limit · resumes ${resetTimeText(s.rateLimitUntil)}`
-                          : s.taskTitle ?? s.statusMessage ?? "—"}
+                          : s.taskTitle
+                            ? `${s.goalTitle ? `${s.goalTitle} › ` : ""}${s.taskTitle}`
+                            : (s.statusMessage ?? "—")}
                       </span>
                     </div>
                     <time title={formatDateTime(s.lastSeenAt)}>{timeAgo(s.lastSeenAt)}</time>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api";
-import { SegmentedProgress } from "../charts";
+import { Ring, SegmentedProgress } from "../charts";
 import { IconAlert, IconArrowRight, IconProgress } from "../icons";
 import { EmptyNote, StatusPill } from "../ui";
 import type { ProgressBoard } from "../types";
@@ -93,7 +93,10 @@ export function ProgressesView({
         <>
           <section className="card progress-summary">
             <div className="ps-head">
-              <div>
+              <div className="ps-ring">
+                <Ring percent={board.totals.percent} verifiedPercent={board.totals.verifiedPercent} size={74} stroke={8} />
+              </div>
+              <div className="ps-head-text">
                 <h2 className="card-title">All projects</h2>
                 <p className="card-sub">
                   {board.totals.projects} project{board.totals.projects === 1 ? "" : "s"} ·{" "}
@@ -149,6 +152,9 @@ export function ProgressesView({
                 <article key={p.id} className={`card pbar-card status-${p.status}`}>
                   <header className="pbar-head">
                     <div className="pbar-title">
+                      <span className="pbar-ring">
+                        <Ring percent={pr.percent} verifiedPercent={pr.verifiedPercent} size={46} stroke={5} />
+                      </span>
                       <h3>{p.name}</h3>
                       <StatusPill status={p.status} />
                       <SessionDots sessions={item.sessions} />

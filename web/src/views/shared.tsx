@@ -29,12 +29,14 @@ export function Kpi({
   sub,
   icon,
   tone,
+  visual,
 }: {
   label: string;
   value: string;
   sub: string;
   icon: ReactNode;
   tone?: "accent" | "green" | "amber";
+  visual?: ReactNode;
 }) {
   return (
     <div className={`card kpi ${tone ? `tone-${tone}` : ""}`}>
@@ -44,6 +46,7 @@ export function Kpi({
       </div>
       <div className="kpi-value">{value}</div>
       <div className="kpi-sub">{sub}</div>
+      {visual && <div className="kpi-visual">{visual}</div>}
     </div>
   );
 }

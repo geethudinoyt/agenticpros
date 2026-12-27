@@ -1,10 +1,23 @@
+import { useState } from "react";
 import { CompletionChart, Ring, StatusBars } from "../charts";
 import { IconBots, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
 import { DecisionCard, EmptyNote, GoalCard, StatusPill } from "../ui";
+import { AgentAvatar } from "../visuals";
 import type { ProjectDetail } from "../types";
-import { SESSION_STATUS_LABEL, formatDateTime, formatPct, resetTimeText, timeAgo } from "../utils";
+import { SESSION_STATUS_LABEL, formatDateTime, formatPct, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner, sessStatusLabel } from "./Overview";
 import { PageHead, BriefText, Timeline } from "./shared";
+import { TaskBoard } from "./TaskBoard";
+
+const TASK_VIEW_KEY = "cc_task_view";
+
+function loadTaskView(): "list" | "board" {
+  try {
+    return localStorage.getItem(TASK_VIEW_KEY) === "board" ? "board" : "list";
+  } catch {
+    return "list";
+  }
+}
 
 export function ProjectView({
   detail,
@@ -26,6 +39,15 @@ export function ProjectView({
   onConnect: () => void;
 }) {
   const { project, progress, goals, tasks, pendingDecisions, events, history } = detail;
+  const [taskView, setTaskView] = useState<"list" | "board">(loadTaskView);
+  function changeTaskView(next: "list" | "board") {
+    setTaskView(next);
+    try {
+      localStorage.setItem(TASK_VIEW_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  }
   const ungrouped = tasks.filter((t) => !t.goalId);
   const claimedOnly = Math.max(0, progress.percent - progress.verifiedPercent);
   const remainingWeight = Math.round((progress.totalWeight - progress.completedWeight) * 10) / 10;
@@ -126,7 +148,7 @@ export function ProjectView({
           <div className="sessions-strip-list">
             {detail.sessions.map((s) => (
               <div key={s.id} className={`sess-mini sess-mini-${s.status}`}>
-                <span className={`sess-dot sess-dot-${s.status}`} />
+                <AgentAvatar name={s.agent} size={32} status={s.status} />
                 <div className="sess-mini-body">
                   <strong>{s.agent}</strong>
                   <span>
@@ -141,7 +163,9 @@ export function ProjectView({
                   <span className={`sess-pill sess-pill-${s.status}`}>
                     {SESSION_STATUS_LABEL[s.status]}
                   </span>
-                  <time title={formatDateTime(s.lastSeenAt)}>{timeAgo(s.lastSeenAt)}</time>
+                  <time title={`Started ${formatDateTime(s.startedAt)} · last check-in ${formatDateTime(s.lastSeenAt)}`}>
+                    {sinceCompact(s.startedAt)} · {timeAgo(s.lastSeenAt)}
+                  </time>
                 </span>
               </div>
             ))}
@@ -251,16 +275,42 @@ export function ProjectView({
 
       <div className="content-grid">
         <div className="stack">
-          {goals.map((g) => (
-            <GoalCard
-              key={g.id}
-              goal={g}
-              tasks={tasks.filter((t) => t.goalId === g.id)}
-              onVerify={onVerify}
-              onCancel={onCancel}
-            />
-          ))}
-          {ungrouped.length > 0 && (
+          {tasks.length > 0 && (
+            <div className="section-head tasks-head">
+              <h2>Goals &amp; tasks</h2>
+              <span className="section-count">{tasks.length}</span>
+              <div className="view-toggle" role="group" aria-label="Task view">
+                <button
+                  type="button"
+                  className={`view-toggle-btn ${taskView === "list" ? "active" : ""}`}
+                  onClick={() => changeTaskView("list")}
+                >
+                  List
+                </button>
+                <button
+                  type="button"
+                  className={`view-toggle-btn ${taskView === "board" ? "active" : ""}`}
+                  onClick={() => changeTaskView("board")}
+                >
+                  Board
+                </button>
+              </div>
+            </div>
+          )}
+          {taskView === "board" && tasks.length > 0 && (
+            <TaskBoard tasks={tasks} goals={goals} onVerify={onVerify} />
+          )}
+          {taskView === "list" &&
+            goals.map((g) => (
+              <GoalCard
+                key={g.id}
+                goal={g}
+                tasks={tasks.filter((t) => t.goalId === g.id)}
+                onVerify={onVerify}
+                onCancel={onCancel}
+              />
+            ))}
+          {taskView === "list" && ungrouped.length > 0 && (
             <GoalCard tasks={ungrouped} onVerify={onVerify} onCancel={onCancel} />
           )}
           {tasks.length === 0 && (

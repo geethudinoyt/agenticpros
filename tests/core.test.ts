@@ -459,6 +459,19 @@ test("overview, activity feed and progress history", async () => {
   assert.ok(ov.history.length >= 2);
   assert.equal(ov.history[ov.history.length - 1].percent, 16.7);
 
+  // Project cards get per-goal progress and a compact sparkline series
+  const alphaSummary = ov.projects.find((p: any) => p.project.slug === "alpha");
+  assert.equal(alphaSummary.goals.length, 1);
+  assert.equal(alphaSummary.goals[0].title, "Goal");
+  assert.equal(alphaSummary.goals[0].percent, 25);
+  assert.equal(alphaSummary.goals[0].taskCount, 2);
+  assert.equal(alphaSummary.trend.claimed.length, 16);
+  assert.equal(alphaSummary.trend.claimed[alphaSummary.trend.claimed.length - 1], 25);
+  assert.equal(alphaSummary.trend.verified[alphaSummary.trend.verified.length - 1], 0);
+  const betaSummary = ov.projects.find((p: any) => p.project.slug === "beta");
+  assert.equal(betaSummary.goals[0].percent, 0);
+  assert.equal(betaSummary.trend.claimed[betaSummary.trend.claimed.length - 1], 0);
+
   // Project detail includes its own history
   const detail = (await (await api("GET", "/api/projects/alpha")).json()) as any;
   assert.ok(Array.isArray(detail.history));

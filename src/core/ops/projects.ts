@@ -3,6 +3,7 @@ import type { Decision, Event, Goal, Progress, Project, Task } from "../types.ts
 import type { SqlStore } from "../../store/sql-store.ts";
 import { OpsError, nowIso, uid, unmetDependencies, nextStepFor, roundPct } from "./base.ts";
 import { type SessionView, type SessionSummary, listSessionViews } from "./sessions.ts";
+import type { TrendSeries } from "./history.ts";
 
 export async function createProject(
   store: SqlStore,
@@ -197,6 +198,18 @@ export interface ProjectSummary {
   progress: Progress;
   pendingDecisions: number;
   lastActivityAt: string | null;
+  /** Compact per-goal progress for project cards (present in overview results). */
+  goals?: GoalBrief[];
+  /** Resampled claimed/verified series for sparklines (present in overview results). */
+  trend?: TrendSeries;
+}
+
+export interface GoalBrief {
+  id: string;
+  title: string;
+  percent: number;
+  verifiedPercent: number;
+  taskCount: number;
 }
 
 export async function listProjectSummaries(

@@ -2,8 +2,8 @@ import { computeProgress } from "../progress.ts";
 import type { Decision, Event, HistoryPoint, ProgressCounts } from "../types.ts";
 import type { SqlStore } from "../../store/sql-store.ts";
 import { OpsError, clampDays, DAY_MS, roundPct } from "./base.ts";
-import { getPortfolioHistory } from "./history.ts";
-import type { ProjectSummary } from "./projects.ts";
+import { getProjectHistory, getPortfolioHistory, historyToTrend } from "./history.ts";
+import type { GoalBrief, ProjectSummary } from "./projects.ts";
 import { type SessionsPayload, listSessionViews } from "./sessions.ts";
 
 export interface OverviewEvent extends Event {
@@ -91,18 +91,33 @@ export async function getOverview(
   let verifiedWeight = 0;
 
   for (const project of projects) {
-    const [tasks, decisions, events] = await Promise.all([
+    const [tasks, decisions, events, goals, projectHistory] = await Promise.all([
       store.listTasks(project.id),
       store.listDecisions(project.id),
       store.listEvents(project.id, 120),
+      store.listGoals(project.id),
+      getProjectHistory(store, project.id, days, now),
     ]);
     const progress = computeProgress(tasks);
     const pending = decisions.filter((d) => d.status === "pending");
+    const goalBriefs: GoalBrief[] = goals.map((g) => {
+      const own = tasks.filter((t) => t.goalId === g.id);
+      const gp = computeProgress(own);
+      return {
+        id: g.id,
+        title: g.title,
+        percent: gp.percent,
+        verifiedPercent: gp.verifiedPercent,
+        taskCount: own.length,
+      };
+    });
     summaries.push({
       project,
       progress,
       pendingDecisions: pending.length,
       lastActivityAt: events[0]?.createdAt ?? null,
+      goals: goalBriefs,
+      trend: historyToTrend(projectHistory, 16, project.createdAt) ?? undefined,
     });
     totalWeight += progress.totalWeight;
     completedWeight += progress.completedWeight;

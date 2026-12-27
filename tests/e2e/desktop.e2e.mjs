@@ -177,6 +177,33 @@ try {
   };
   if (R.range.stored !== "30" || R.range.active !== "30d" || R.range.chartSvg === 0) fail(`range selector broken: ${JSON.stringify(R.range)}`);
 
+  R.visuals = {
+    kpiVisuals: await page.locator(".kpi-visual").count(),
+    projectSparks: await page.locator(".project-card .spark-svg").count(),
+    projectGoalBars: await page.locator(".project-card .pc-goal").count(),
+    liveChip: await page.locator(".chip-live").count(),
+  };
+  if (R.visuals.kpiVisuals < 5 || R.visuals.projectSparks < 1 || R.visuals.projectGoalBars < 1 || R.visuals.liveChip !== 1) {
+    fail(`overview visuals missing: ${JSON.stringify(R.visuals)}`);
+  }
+
+  // flow 1b · command palette (Ctrl K): search, open project, close
+  await page.keyboard.press("Control+k");
+  await page.waitForSelector(".palette", { timeout: 5000 });
+  await page.locator(".palette-input").fill("pulse");
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".palette-row")].some((r) => r.textContent?.includes("Pulse Mobile")),
+    null,
+    { timeout: 6000 },
+  );
+  await page.locator(".palette-row", { hasText: "Pulse Mobile" }).first().click();
+  await page.waitForFunction(() => document.querySelector(".page-title")?.textContent?.includes("Pulse Mobile"), null, { timeout: 8000 });
+  if ((await page.locator(".palette").count()) !== 0) fail("command palette stayed open after picking a project");
+  R.palette = { navigatedTitle: (await page.locator(".page-title").innerText()).replace(/\s+/g, " ").trim(), closed: true };
+  await page.locator(".nav-item", { hasText: "Overview" }).click();
+  await page.waitForSelector(".grid-kpis", { timeout: 8000 });
+  await page.waitForTimeout(400);
+
   // flow 2 · sidebar task search → project navigation
   await page.locator(".side-search-input").fill("streak");
   await page.waitForSelector(".side-task-item", { timeout: 6000 });
@@ -231,6 +258,14 @@ try {
   await page.waitForFunction(() => document.querySelector(".page-sub")?.textContent?.includes("Updated brief via UI"), null, { timeout: 8000 });
   if ((await page.locator(".modal").count()) !== 0) fail("edit modal did not close after saving");
   R.editProject = { namePrefilled: true, repoPathPrefilled: true, briefSaved: true };
+
+  // flow 5b · task board view toggle (and back to list)
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await page.waitForSelector(".task-board .kb-card", { timeout: 6000 });
+  R.board = { columns: await page.locator(".kb-col").count(), cards: await page.locator(".kb-card").count() };
+  if (R.board.cards !== 4 || R.board.columns !== 5) fail(`task board wrong: ${JSON.stringify(R.board)}`);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await page.waitForSelector(".goal .task-list .task", { timeout: 6000 });
 
   const rowA = page.locator(".task", { hasText: "Write notes" });
   await rowA.scrollIntoViewIfNeeded();

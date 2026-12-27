@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { buildAgentSetupPrompt } from "./agentPrompt";
 import { API_BASE, ApiError, api } from "./api";
+import { CommandPalette, type PaletteAction } from "./CommandPalette";
 import { useLiveTick } from "./hooks";
 import {
   IconActivity,
@@ -76,6 +77,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [taskResults, setTaskResults] = useState<SearchResults["tasks"]>([]);
   const [rangeDays, setRangeDays] = useState<number>(loadRange);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const liveTick = useLiveTick(token);
   const searchRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -113,7 +115,12 @@ export default function App() {
           target.isContentEditable);
       const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
       const isSlash = e.key === "/" && !typing;
-      if (isCmdK || isSlash) {
+      if (isCmdK) {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (isSlash) {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -205,6 +212,7 @@ export default function App() {
           }
           const projects = [...prev.projects];
           projects[idx] = {
+            ...cur,
             project: d.project,
             progress: d.progress,
             pendingDecisions: nextPending,
@@ -517,6 +525,18 @@ export default function App() {
       </>
     );
   }
+
+  const paletteActions: PaletteAction[] = [
+    { id: "new", label: "New project", sub: "Create a project manually", icon: <IconPlus size={14} />, run: () => setModal("new") },
+    { id: "prompt", label: "Copy agent prompt", sub: "Connect any AI agent to this workspace", icon: <IconCopy size={14} />, run: () => void handleCopyPrompt() },
+    { id: "pair", label: "Pair phone", sub: "Live approvals and alerts on Android over Wi-Fi", icon: <IconPhone size={14} />, run: () => void handlePairPhone() },
+    { id: "overview", label: "Overview", sub: "Go to Overview", icon: <IconHome size={14} />, run: () => navigate({ name: "overview" }) },
+    { id: "progresses", label: "Progresses", sub: "Go to Progresses", icon: <IconProgress size={14} />, run: () => navigate({ name: "progresses" }) },
+    { id: "agents", label: "Agents", sub: "Go to live sessions", icon: <IconBots size={14} />, run: () => navigate({ name: "agents" }) },
+    { id: "inbox", label: "Needs input", sub: "Go to requests waiting for you", icon: <IconInbox size={14} />, run: () => navigate({ name: "inbox" }) },
+    { id: "activity", label: "Activity", sub: "Go to the activity table", icon: <IconActivity size={14} />, run: () => navigate({ name: "activity" }) },
+    { id: "connect", label: "Connect agents", sub: "Setup prompt and harness config", icon: <IconPlug size={14} />, run: () => navigate({ name: "connect" }) },
+  ];
 
   let body: ReactNode;
   if (!overview) {
@@ -844,11 +864,25 @@ export default function App() {
         <header className="topbar">
           <div className="crumbs">{crumbs()}</div>
           <div className="top-actions">
-            {connError && (
+            {connError ? (
               <span className="chip chip-err" title={connError}>
                 Reconnecting…
               </span>
+            ) : (
+              <span className="chip chip-live" title="Connected to your local engine — live updates via SSE">
+                <i className="live-dot" /> Live
+              </span>
             )}
+            <button
+              type="button"
+              className="chip chip-jump"
+              onClick={() => setPaletteOpen(true)}
+              title="Jump to a project, task or action (Ctrl K)"
+            >
+              <IconSearch size={13} />
+              <span className="chip-jump-label">Jump to…</span>
+              <kbd className="kbd kbd-chip">Ctrl K</kbd>
+            </button>
             {pendingCount > 0 && (
               <button
                 type="button"
@@ -973,6 +1007,22 @@ export default function App() {
             </button>
           </div>
         </Modal>
+      )}
+      {overview && (
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          token={token}
+          projects={overview.projects.map((p) => ({
+            slug: p.project.slug,
+            name: p.project.name,
+            status: p.project.status,
+            percent: p.progress.percent,
+          }))}
+          actions={paletteActions}
+          onProject={(slug) => navigate({ name: "project", slug })}
+          onTask={(t) => navigate({ name: "project", slug: t.project.slug })}
+        />
       )}
       {toast && (
         <div className={`toast toast-${toast.kind}`} role="status">

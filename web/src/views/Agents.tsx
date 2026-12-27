@@ -1,9 +1,18 @@
 import { IconActivity, IconArrowRight, IconBots, IconClock, IconLayers, IconPlug } from "../icons";
 import { EmptyNote } from "../ui";
+import { AgentAvatar, Equalizer } from "../visuals";
 import type { WorkspaceOverview } from "../types";
-import { SESSION_STATUS_LABEL, formatDateTime, resetTimeText, timeAgo } from "../utils";
+import { SESSION_STATUS_LABEL, formatDateTime, remainingCompact, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner } from "./Overview";
 import { PageHead, Kpi } from "./shared";
+
+const SESSION_PRIORITY: Record<string, number> = {
+  working: 0,
+  waiting: 1,
+  rate_limited: 2,
+  idle: 3,
+  stopped: 4,
+};
 
 export function AgentsView({
   overview,
@@ -16,6 +25,12 @@ export function AgentsView({
 }) {
   const { sessions, summary } = overview.sessions;
   const idleOrWaiting = summary.idle + summary.waiting;
+  const sorted = [...sessions].sort(
+    (a, b) =>
+      (SESSION_PRIORITY[a.status] ?? 9) - (SESSION_PRIORITY[b.status] ?? 9) ||
+      b.lastSeenAt.localeCompare(a.lastSeenAt),
+  );
+  const firstRateLimited = sessions.find((s) => s.status === "rate_limited");
   return (
     <>
       <PageHead
@@ -34,6 +49,15 @@ export function AgentsView({
           sub={`${summary.active} active · ${summary.stale} stale check-in`}
           icon={<IconBots size={16} />}
           tone="accent"
+          visual={
+            <div className="kpi-avatars">
+              {sorted.slice(0, 7).map((s) => (
+                <AgentAvatar key={s.id} name={s.agent} size={22} status={s.status} />
+              ))}
+              {sorted.length > 7 && <span className="kpi-more">+{sorted.length - 7}</span>}
+              {sorted.length === 0 && <span className="kpi-chip">None yet</span>}
+            </div>
+          }
         />
         <Kpi
           label="Working"
@@ -41,6 +65,12 @@ export function AgentsView({
           sub="doing work and heartbeating"
           icon={<IconActivity size={16} />}
           tone="green"
+          visual={
+            <div className="kpi-workrow">
+              <Equalizer active={summary.working > 0} />
+              <span>{summary.working > 0 ? "Live heartbeats arriving" : "No active heartbeats"}</span>
+            </div>
+          }
         />
         <Kpi
           label="Rate limited"
@@ -48,12 +78,31 @@ export function AgentsView({
           sub={summary.rateLimited > 0 ? "paused until the window renews" : "nothing paused"}
           icon={<IconClock size={16} />}
           tone={summary.rateLimited > 0 ? "amber" : undefined}
+          visual={
+            <div className="kpi-chips">
+              {firstRateLimited ? (
+                <span className="kpi-chip amber">
+                  {firstRateLimited.rateLimitExpired
+                    ? "Window reset — awaiting resume"
+                    : `Next reset in ${remainingCompact(firstRateLimited.rateLimitUntil)}`}
+                </span>
+              ) : (
+                <span className="kpi-chip green">No limits hit</span>
+              )}
+            </div>
+          }
         />
         <Kpi
           label="Idle / waiting"
           value={String(idleOrWaiting)}
           sub="registered but not actively working"
           icon={<IconLayers size={16} />}
+          visual={
+            <div className="kpi-chips">
+              <span className="kpi-chip">{summary.idle} idle</span>
+              <span className="kpi-chip">{summary.waiting} waiting</span>
+            </div>
+          }
         />
       </div>
 
@@ -73,14 +122,16 @@ export function AgentsView({
         </section>
       ) : (
         <div className="session-list">
-          {sessions.map((s) => (
+          {sorted.map((s) => (
             <article
               key={s.id}
               className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""}`}
             >
+              <div className="sess-avatar">
+                <AgentAvatar name={s.agent} size={42} status={s.status} />
+              </div>
               <div className="sess-main">
                 <div className="sess-head">
-                  <span className={`sess-dot sess-dot-${s.status}`} />
                   <h3>{s.agent}</h3>
                   <span className={`sess-pill sess-pill-${s.status}`}>
                     {SESSION_STATUS_LABEL[s.status]}
@@ -130,11 +181,17 @@ export function AgentsView({
                 )}
               </div>
               <div className="sess-side">
+                {s.status === "rate_limited" && (
+                  <div className="sess-count" title={resetTimeText(s.rateLimitUntil)}>
+                    <strong>{remainingCompact(s.rateLimitUntil)}</strong>
+                    <span>{s.rateLimitExpired ? "window reset" : "until reset"}</span>
+                  </div>
+                )}
                 <span className="sess-seen" title={formatDateTime(s.lastSeenAt)}>
                   heartbeat {timeAgo(s.lastSeenAt)}
                 </span>
                 <span className="sess-started" title={formatDateTime(s.startedAt)}>
-                  started {timeAgo(s.startedAt)}
+                  active {sinceCompact(s.startedAt)}
                 </span>
               </div>
             </article>

@@ -225,11 +225,26 @@ export interface ProjectDetail {
   sessions: SessionView[];
 }
 
+export interface TrendSeries {
+  claimed: number[];
+  verified: number[];
+}
+
+export interface GoalBrief {
+  id: string;
+  title: string;
+  percent: number;
+  verifiedPercent: number;
+  taskCount: number;
+}
+
 export interface ProjectSummary {
   project: Project;
   progress: Progress;
   pendingDecisions: number;
   lastActivityAt: string | null;
+  goals?: GoalBrief[];
+  trend?: TrendSeries;
 }
 
 export interface ProjectRef {

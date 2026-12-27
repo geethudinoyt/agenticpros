@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Ring } from "./charts";
 import { IconAlert, IconCheck, IconCopy, IconShield, IconX } from "./icons";
 import type {
   Decision,
@@ -400,11 +401,14 @@ export function GoalCard({
           <h3>{goal?.title ?? "Other tasks"}</h3>
           {goal?.description && <p>{goal.description}</p>}
         </div>
-        <div className="goal-pct">
-          <strong>{formatPct(percent)}%</strong>
-          <span>
-            {doneCount}/{active.length} tasks · {formatPct(verifiedPercent)}% verified
-          </span>
+        <div className="goal-side">
+          <Ring percent={percent} verifiedPercent={verifiedPercent} size={46} stroke={5} />
+          <div className="goal-pct">
+            <strong>{formatPct(percent)}%</strong>
+            <span>
+              {doneCount}/{active.length} tasks · {formatPct(verifiedPercent)}% verified
+            </span>
+          </div>
         </div>
       </header>
       <div className="goal-bar">

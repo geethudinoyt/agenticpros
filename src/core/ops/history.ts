@@ -69,6 +69,46 @@ export async function getProjectHistory(
   return points;
 }
 
+export interface TrendSeries {
+  claimed: number[];
+  verified: number[];
+}
+
+/**
+ * Resample progress history into a compact fixed-length series for sparklines.
+ * Step function (last value at or before each bucket); 0 before the first snapshot,
+ * and optionally clipped so it never starts before the project was created.
+ */
+
+export function historyToTrend(
+  points: HistoryPoint[],
+  buckets = 16,
+  notBefore?: string | null,
+): TrendSeries | null {
+  if (points.length === 0) return null;
+  const n = Math.max(2, Math.min(64, Math.floor(buckets)));
+  const times = points.map((p) => new Date(p.t).getTime());
+  let tMin = times[0];
+  const tMax = times[times.length - 1];
+  if (notBefore) {
+    const floor = new Date(notBefore).getTime();
+    if (Number.isFinite(floor) && floor > tMin && floor < tMax) tMin = floor;
+  }
+  const claimed: number[] = [];
+  const verified: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const t = tMax <= tMin ? tMax : tMin + ((tMax - tMin) * i) / (n - 1);
+    let idx = -1;
+    for (let j = 0; j < points.length; j += 1) {
+      if (times[j] <= t) idx = j;
+      else break;
+    }
+    claimed.push(idx >= 0 ? points[idx].percent : 0);
+    verified.push(idx >= 0 ? points[idx].verifiedPercent : 0);
+  }
+  return { claimed, verified };
+}
+
 export interface WeightState {
   total: number;
   completed: number;

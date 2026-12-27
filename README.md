@@ -71,7 +71,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.1.1)
+# from npm (published as command-center-agent-mcp@0.2.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -133,16 +133,16 @@ Security details:
 | View | What it shows |
 | --- | --- |
 | **Connect home** (no engine / no token) | Branded landing: one command to start the local engine (copy button), live probe status ("Waiting for local engine…"), auto-connects when it appears, feature highlights, and a collapsed token form for self-hosted/cloud engines. |
-| **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 KPIs (projects, claimed, verified, needs attention, active sessions), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, project cards, "Agents now" live sessions, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
-| **Progresses** | Overall weighted bar plus a card per project sorted active → planning → complete: large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
-| **Agents** | Session KPIs (live, working, rate limited, idle/waiting), rate-limit banner, every live session card with agent, project, task, note, heartbeat/start times, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. Also explains the five session tools. |
-| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip**, completion ring, per-project trend chart, goals with tasks/acceptance/evidence/owner/estimates/dependency chips and **Mark verified** (evidence-checked), **Cancel task**, **task-mix bar chart** with hover details, activity timeline, Export plan JSON. |
+| **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 **visual KPIs** (projects with status stack, claimed progress sparkline, verified bar, attention chips, live-session avatars), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, **project cards with a progress ring, per-goal mini bars, trend sparkline and claimed/verified split**, "Agents now" live sessions with agent avatars, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
+| **Progresses** | Overall weighted ring + bar plus a card per project sorted active → planning → complete: project ring, large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
+| **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, idle/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. Also explains the five session tools. |
+| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, **task-mix bar chart** with hover details, activity timeline, Export plan JSON. |
 | **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
 | **Activity** | Cross-project event table (time, type, project, detail, actor), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
 | **Connect agents** | One-paste setup prompt + manual setup: endpoint/token, task prompt per project, harness tabs (Claude Code, OpenCode, any remote MCP, local stdio bridge), loop steps, enforced rules, **20 tools**. |
-| **Top bar / sidebar** | Project **and task** search (`Ctrl K`, debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
+| **Top bar / sidebar** | **Live** connection chip, **Jump to… command palette (`Ctrl K`)** for views, projects, tasks and actions, project **and task** search in the sidebar (debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
 
-Motion is deliberate: view/card enter transitions, chart line draw-in, bars growing from the baseline, animated rate-limit pulse, hover tooltips on every chart and bar (line chart, activity bars, task-mix bars, segmented progress bars), and a `prefers-reduced-motion` opt-out. No decorative noise.
+Motion is deliberate: view/card enter transitions, chart line draw-in, bars growing from the baseline, animated rate-limit pulse, status-dot pulse, working equalizer, hover tooltips on every chart and bar (line chart, activity bars, task-mix bars, segmented progress bars), and a `prefers-reduced-motion` opt-out. No decorative noise. Agent avatars are deterministic gradient initials derived from the agent name (no uploaded images, no accounts).
 
 More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png`
 
@@ -332,17 +332,24 @@ src/
   local-page.ts  branded HTML for http://127.0.0.1:8787/
   phone.ts     phone pairing codes, phone tokens, phone state builder
 web/src/
-  App.tsx      shell, sidebar (project + task search), top bar (Pair phone, Copy prompt), routing, polling + SSE live tick
+  App.tsx      shell, sidebar (project + task search), top bar (Live chip, Jump to palette, Pair phone, Copy prompt),
+               routing, polling + SSE live tick
   hooks.ts     useContainerWidth (chart sizing), useLiveTick (SSE revision subscription)
   ErrorBoundary.tsx  recoverable crash screen instead of a blank page
+  CommandPalette.tsx  Ctrl K palette: views, projects, task search (/api/search) and quick actions
+  visuals.tsx  AgentAvatar (gradient initials + status dot), Sparkline, MiniStack, ClaimBar, Equalizer, seriesFromHistory
   views.tsx    barrel re-exporting the page modules below
-  views/       shared.tsx, Overview.tsx, Project.tsx, Progresses.tsx, Agents.tsx, Inbox.tsx, Activity.tsx,
-               Connect.tsx, ConnectHome.tsx, States.tsx
+  views/       shared.tsx, Overview.tsx (visual KPIs + project cards with ring/goal bars/sparkline),
+               Project.tsx (List/Board toggle), TaskBoard.tsx (Kanban columns + Mark verified),
+               Progresses.tsx (project/goal rings), Agents.tsx (avatar cards + reset countdown),
+               Inbox.tsx, Activity.tsx, Connect.tsx, ConnectHome.tsx, States.tsx
   charts.tsx   CompletionChart (hover), Ring, StatusBars (hover), ActivityBars (hover), SegmentedProgress (hover)
-  ui.tsx       cards, decision cards, task rows, edit-project modal, copy blocks
+  ui.tsx       cards, decision cards, task rows, goal card with ring, edit-project modal, copy blocks
   agentPrompt.ts  universal one-paste setup prompt
   router.ts / icons.tsx / utils.ts / types.ts / api.ts
   styles.css   design system + animations
+
+Overview API note: each project summary also carries `goals` (per-goal percent/verified/taskCount) and `trend` (16-point claimed/verified sparkline resampled from snapshots since project creation), computed in `src/core/ops/overview.ts` + `historyToTrend`.
 web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts)
 web/public/phone.webmanifest + phone-icon-*.png  Add to Home Screen manifest and icons
 scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when present)
@@ -352,8 +359,9 @@ tests/            17 unit/integration tests: progress, full loop, create_project
                   prompt↔tool contract, stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
                   phone.e2e.mjs (pair, manifest/icons, approval from phone → wait_for_decision, 100% alert),
-                  desktop.e2e.mjs (range selector, task search, cancel task, activity filter, edit/delete
-                  project, evidence pass for file/commit + 409 failure, SSE live refresh), run-all.mjs
+                  desktop.e2e.mjs (range selector, KPI/project visuals, Ctrl K command palette, task search,
+                  cancel task, activity filter, edit project, List↔Board toggle, evidence pass for
+                  file/commit + 409 failure, delete project, SSE live refresh), run-all.mjs
 .github/workflows/ci.yml  build + typecheck + unit tests + browser e2e (installs Playwright Chromium) on Node 24
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
@@ -365,7 +373,7 @@ docs/             screenshots
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
 - **Phone alerts need the page open.** Plain-HTTP LAN pages cannot use Web Push, so the phone shows alerts (chime, vibration, banner, system notification when granted) only while the paired page is open. Phone pairings live in engine memory and are lost when the engine restarts.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.1.1`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.2.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.
