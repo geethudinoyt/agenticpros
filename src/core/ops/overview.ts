@@ -208,7 +208,7 @@ export interface WorkspaceActivityEvent extends Event {
 export async function getWorkspaceActivity(
   store: SqlStore,
   workspaceId: string,
-  opts: { project?: string; limit?: number; offset?: number } = {},
+  opts: { project?: string; q?: string; limit?: number; offset?: number } = {},
 ): Promise<{
   events: WorkspaceActivityEvent[];
   total: number;
@@ -241,8 +241,20 @@ export async function getWorkspaceActivity(
     }),
   );
 
+  const needle = (opts.q ?? "").trim().toLowerCase();
   const all = lists
     .flat()
+    .filter((e) => {
+      if (!needle) return true;
+      return (
+        e.message.toLowerCase().includes(needle) ||
+        e.type.toLowerCase().includes(needle) ||
+        e.actor.toLowerCase().includes(needle) ||
+        e.project.name.toLowerCase().includes(needle) ||
+        (e.taskTitle ?? "").toLowerCase().includes(needle) ||
+        e.taskId?.toLowerCase().includes(needle)
+      );
+    })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
   const events = all.slice(offset, offset + limit);
   return { events, total: all.length, offset, limit, hasMore: offset + events.length < all.length };

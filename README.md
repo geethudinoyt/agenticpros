@@ -71,7 +71,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.5.0)
+# from npm (published as command-center-agent-mcp@0.6.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -135,10 +135,10 @@ Security details:
 | **Connect home** (no engine / no token) | Branded landing: one command to start the local engine (copy button), live probe status ("Waiting for local engine…"), auto-connects when it appears, feature highlights, and a collapsed token form for self-hosted/cloud engines. |
 | **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 **visual KPIs** (projects with status stack, claimed progress sparkline, verified bar, attention chips, live-session avatars), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, **project cards with a progress ring, per-goal mini bars, trend sparkline and claimed/verified split**, "Agents now" live sessions with agent avatars, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
 | **Progresses** | Overall weighted ring + bar plus a card per project sorted active → planning → complete: project ring, large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
-| **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, connected/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. An open agent whose MCP is reachable but has not called a Command Center tool recently is shown as **Connected** (not "Idle"), and turns **Working** again on the next tool call or heartbeat. Also explains the five session tools. |
-| **Project** | **Copy task prompt** button (builds a state-aware handoff prompt for starting another agent session on this project: project slug, platform numbers, nextStep, open tasks, multi-session etiquette), Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
+| **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, connected/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. An open agent whose MCP is reachable but has not called a Command Center tool recently is shown as **Connected** (not "Idle"), and turns **Working** again on the next tool call or heartbeat. Quiet connected sessions without a project are collapsed under a **"N connected sessions without a project (quiet)"** toggle so they don't bury real work. Also explains the five session tools. |
+| **Project** | **Prompt the agents** card (composer that sends an instruction to this project's agents through the same inbox as the phone, with recent prompts showing *Waiting for agent → Delivered → Acked* + the agent's note), **Copy task prompt** button (builds a state-aware handoff prompt for starting another agent session on this project: project slug, platform numbers, nextStep, open tasks, multi-session etiquette), Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
 | **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
-| **Activity** | Cross-project event table (time, type, project, detail, actor), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
+| **Activity** | Cross-project event table (time, type, project, detail, actor), **full-text search** (`?q=` over message, type, actor, project, task; debounced input), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
 | **Connect agents** | One-paste setup prompt + **harness picker for 83 MCP clients** (search + grouped chips, docs-verified): *terminal agents* — Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, **Kimi Code CLI, Mistral Vibe, iFlow CLI, Grok CLI (xAI), OpenHands**; *AI IDEs* — Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, **JetBrains AI Assistant (IntelliJ/PyCharm/WebStorm/…), Visual Studio (Copilot), Xcode 26, Eclipse (Copilot)**; *VS Code extensions* — Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI); *platforms* — **GitHub Copilot coding agent (cloud), Devin (cloud)**; *chat & assistant apps* — **Claude Desktop, LM Studio, Jan, Cherry Studio, Chatbox, 5ire, Witsy, LibreChat, LobeChat/LobeHub, AnythingLLM, Open WebUI (via mcpo), Raycast**; plus generic stdio and remote HTTP. Each entry shows where its config lives, how to add the server, a copy-ready stdio snippet (and remote HTTP where supported), notes/version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **20 tools**. |
 | **Top bar / sidebar** | **Live** connection chip, **Jump to… command palette (`Ctrl K`)** for views, projects, tasks and actions, project **and task** search in the sidebar (debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
 | **First visit** | With no agents connected yet, opening the dashboard shows a **"Connect your first AI agent"** modal: copy the one-paste setup prompt (works for any agent/IDE), jump to per-harness setup, or dismiss. Dismissal is remembered per browser; the top-bar **Copy agent prompt** chip and Overview hand-off strip stay available. |
@@ -200,7 +200,7 @@ Click **Pair phone** in the dashboard top bar. The modal shows a **QR code** plu
 
 - **Live view — fast**: overall %, claimed vs verified, progress per project, agents and what each is working on, pending approvals, rate-limit banners, latest activity. The page subscribes to **`/api/phone/stream`** (SSE revision stream, 600 ms tick) so state changes (new prompt, approval, ack, completion) arrive in a fraction of a second, with a polling fallback every 2.5–8 s.
 - **Approve from the phone**: permission / decision / question cards become buttons (Approve, Deny, Send answer). The agent that called `request_permission` and then `wait_for_decision` gets the answer **the moment you tap** and continues.
-- **Send prompts to your agents (remote control)**: the **Send a prompt to your agents** card lets you pick a target — *All agents (workspace)*, a specific *Project*, or a specific *Agent session* — write an instruction and send it. Agents receive it through the new MCP tools **`get_inbox` / `wait_for_inbox`** (long-poll, returns the moment you send) and confirm with **`ack_message`** (optional note). The prompt card shows each message as *Waiting for agent → Delivered → Acked* with the agent's note; when an agent acks, the phone chimes **"Agent acknowledged your prompt"**. Every prompt is recorded in the project activity feed (`Prompt sent` / `Prompt acknowledged`).
+- **Send prompts to your agents (remote control)**: the **Send a prompt to your agents** card lets you pick a target — *All agents (workspace)*, a specific *Project*, or a specific *Agent session* — write an instruction (or tap a **quick-reply chip**: Continue · Status summary · Run tests · Commit & report · Pause to prefill it) and send it. Agents receive it through the new MCP tools **`get_inbox` / `wait_for_inbox`** (long-poll, returns the moment you send) and confirm with **`ack_message`** (optional note). The prompt card shows each message as *Waiting for agent → Delivered → Acked* with the agent's note; when an agent acks, the phone chimes **"Agent acknowledged your prompt"**. Every prompt is recorded in the project activity feed (`Prompt sent` / `Prompt acknowledged`).
 - **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. There is a **Send test alert** button, and the browser tab title shows the unread count while the tab is in the background.
 - **System notifications with an explicit permission + test**: on HTTPS or `localhost` the page registers `/phone-sw.js`, shows a **“System notifications are off — tap Enable system notifications…”** status and a **🔔 Enable system notifications** button (and the same permission request runs inside **Enable alerts**). The browser asks once and remembers the choice; once granted, the status changes to **“System notifications: on”** and a **“System notifications are activated”** test notification is sent immediately. If the permission is blocked, the status explains how to re-enable it. If the page is opened over plain Wi-Fi HTTP (insecure context) the status explains that system notifications need HTTPS/localhost and that sound + vibration + banners are still active.
 - **Doom-scroll safe (background keep-alive)**: once alerts are on, the page plays a looping *inaudible* audio buffer so Chrome keeps the tab "audible" and does not freeze/throttle it — switch to Instagram or any other app and alerts still chime and the live view keeps updating, as long as the tab stays open. No server, no push service: it runs entirely on your laptop's engine and the phone's browser.
@@ -216,6 +216,29 @@ The engine is still the only server — but you can reach it from outside your h
 2. **HTTPS tunnel / reverse proxy:** run any tunnel you control (`cloudflared tunnel --url http://127.0.0.1:8787`, ngrok, Caddy with a local cert …) and start the engine with `PUBLIC_URL=https://your-tunnel-host`. The QR and links then use that HTTPS origin — which also gives you a **secure context**, so the service worker registers and **real system notifications** work on the phone.
 
 `POST /api/phone/pair` now returns `{ urls (best first: public → Tailscale → LAN), lanUrls, tailscaleUrls, publicUrls, publicUrl, ips, tailscaleIps }`; the modal shows each group separately and only shows the “Away from the laptop?” hint when no remote link exists yet. The `/api/phone/*` routes already allow cross-origin calls, and the SSE stream works through both Tailscale and an HTTPS tunnel. When you are away, the same phone page gives you live view + approvals + **sending prompts to your agents** — the agents keep working on your laptop; the phone is just the remote control.
+
+---
+
+## Companion CLI (`command-center`)
+
+The same npm package ships a terminal companion for agentic engineers who live in the shell. `command-center` with no arguments still starts the local engine; subcommands talk to it over HTTP using the local token (`/api/local-session`, or `CC_TOKEN` / `CC_URL`):
+
+```bash
+command-center                        # start the local engine (same as npm run dev)
+command-center status                 # workspace summary: project bars, sessions, approvals, open prompts
+command-center sessions               # live agent sessions
+command-center watch                  # follow new activity + approval requests live (Ctrl+C to stop)
+command-center prompt "Finish the tests and report evidence" --project taskflow
+command-center prompt "Pause" --session sess_abc123
+command-center messages               # sent prompts with status + agent notes
+command-center approve <decisionId> "go ahead"   # or: deny <id> [note]  ·  answer <id> "text"
+command-center spawn taskflow         # print a ready-to-paste handoff prompt for a new agent session
+command-center install                # auto-add the Command Center MCP to detected local agent configs
+command-center doctor                 # check node version, engine reachability, token and workspace
+```
+
+- **`install`** scans for existing configs of OpenCode, Claude Code, Cursor, Windsurf, Antigravity, Gemini CLI, Qwen Code, Qoder, Kiro, Cline, Junie, Warp, Factory Droid, Devin CLI, Kimi Code CLI, OpenHands, Amp, Crush, Zed, Kilo Code (JSON/JSONC) and Codex CLI (TOML), adds the `command-center` stdio server (`npx -y command-center-agent-mcp`) if missing, **backs up every file it edits** (`*.bak-command-center-<timestamp>`), and never overwrites an existing `command-center` entry. `--dry-run` previews the changes; `--all` also reports configs that were not found.
+- `prompt`, `messages`, `approve/deny/answer`, `spawn` and `watch` use the same REST API and message queue as the dashboard and phone, so everything stays in sync.
 
 ---
 
@@ -282,7 +305,7 @@ npm login                           # or: npm config set //registry.npmjs.org/:_
 npm publish --access public         # prepack builds web/ + dist/mcp.mjs + dist/local.mjs
 ```
 
-The tarball contains `dist/mcp.mjs` (bin `command-center-agent-mcp`), `dist/local.mjs` (bin `command-center`), `dist/bridge.mjs`, the built dashboard (`web/dist`, including `phone.html`), README and LICENSE. After publishing, agents install the MCP with `npx -y command-center-agent-mcp`, and the engine can be started directly with `npx -y -p command-center-agent-mcp command-center`.
+The tarball contains `dist/mcp.mjs` (bin `command-center-agent-mcp`), `dist/command-center.mjs` (bin `command-center` — engine + CLI companion, starts `dist/local.mjs`), `dist/local.mjs`, `dist/bridge.mjs`, the built dashboard (`web/dist`, including `phone.html`), README and LICENSE. After publishing, agents install the MCP with `npx -y command-center-agent-mcp`, and the engine can be started directly with `npx -y -p command-center-agent-mcp command-center`.
 
 **Vercel (`web/`)** — needs a Vercel account/token linked to the project:
 
@@ -344,7 +367,8 @@ src/
                (search/export/prune) — ops.ts is a barrel re-exporting all of them
   store/       SqlStore + SqliteDriver (node:sqlite, real transactions), MIGRATIONS + schema_migrations
   http/        Hono REST app (SSE stream, body limits, PNA/CORS), stateless MCP handler + 23 tools
-  cli/         bridge.ts (raw stdio → remote MCP), mcp.ts (auto-install stdio MCP: engine boot, token, sessions)
+  cli/         command.ts (command-center CLI companion: start/status/sessions/watch/prompt/messages/approve/deny/
+               answer/spawn/install/doctor), bridge.ts (raw stdio → remote MCP), mcp.ts (auto-install stdio MCP)
   local.ts     local engine entry (auto workspace, /app static, branded landing, /phone routes, LAN binding)
   local-page.ts  branded HTML for http://127.0.0.1:8787/
   phone.ts     phone pairing codes, phone tokens, phone state builder (projects, sessions, pending approvals, messages)
@@ -359,9 +383,10 @@ web/src/
   visuals.tsx  AgentAvatar (gradient initials + status dot), Sparkline, MiniStack, ClaimBar, Equalizer, seriesFromHistory
   views.tsx    barrel re-exporting the page modules below
   views/       shared.tsx, Overview.tsx (visual KPIs + project cards with ring/goal bars/sparkline),
-               Project.tsx (List/Board toggle + Task mix click-to-filter), TaskBoard.tsx (Kanban columns + Mark verified),
-               Progresses.tsx (project/goal rings), Agents.tsx (avatar cards + reset countdown + Connected status),
-               Inbox.tsx, Activity.tsx, Connect.tsx (30-harness picker), ConnectHome.tsx, States.tsx
+               Project.tsx (List/Board toggle + Task mix click-to-filter + Prompt the agents composer + Copy task prompt),
+               TaskBoard.tsx (Kanban columns + Mark verified), Progresses.tsx (project/goal rings),
+               Agents.tsx (avatar cards + reset countdown + Connected status + quiet-sessions collapse),
+               Inbox.tsx, Activity.tsx (full-text search), Connect.tsx (83-client picker), ConnectHome.tsx, States.tsx
   charts.tsx   CompletionChart (hover), Ring, StatusBars (hover), ActivityBars (hover), SegmentedProgress (hover)
   ui.tsx       cards, decision cards, task rows, goal card with ring, edit-project modal, copy blocks
   agentPrompt.ts  universal one-paste setup prompt
@@ -376,8 +401,9 @@ scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when p
 tests/            19 unit/integration tests: progress, full loop, create_project, overview/history,
                   sessions/rate limits, local-session origins, migrations, dependencies,
                   edit/search/cancel/export/delete/pagination, evidence checks, wait_for_decision,
-                  prompt↔tool contract, harness catalog (83 clients, installable snippets, prompt coverage),
-                  stdio MCP wrapper integration
+                   prompt↔tool contract (all 23 tools mentioned), 23-tool lifecycle (get_inbox / wait_for_inbox /
+                  ack_message + REST prompts + activity events + migration 0004), harness catalog (83 clients,
+                  installable snippets, prompt coverage), stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
                   phone.e2e.mjs (pair modal QR code, manifest/icons/service worker, background keep-alive + test
                   alert, remote prompt from phone → wait_for_inbox → ack_message → phone updates via SSE and
@@ -385,10 +411,12 @@ tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2
                   worker ready, "System notifications are activated" test notification actually shown,
                   approval from phone → wait_for_decision, 100% alert),
                   desktop.e2e.mjs (first-visit setup modal, range selector, KPI/project visuals, Ctrl K command palette,
-                  task search, cancel task, activity filter, edit project, Copy task prompt handoff, List↔Board toggle,
-                  Task mix click-to-filter for To do, evidence pass for file/commit + 409 failure, delete project,
-                  SSE live refresh, Connect-page 53-client catalog: Qoder/Command Code snippets, LM Studio + Hermes search), run-all.mjs
+                  task search, cancel task, activity filter + full-text search, edit project, Copy task prompt handoff,
+                  Project prompt composer → agent inbox → ack shown, List↔Board toggle, Task mix click-to-filter,
+                  evidence pass for file/commit + 409 failure, delete project, SSE live refresh, Connect-page 83-client
+                  catalog, companion CLI status/prompt/messages/spawn/doctor), run-all.mjs
 .github/workflows/ci.yml  build + typecheck + unit tests + browser e2e (installs Playwright Chromium) on Node 24
+Source: https://github.com/geethudinoyt/agenticpros
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
 ```
@@ -399,7 +427,7 @@ docs/             screenshots
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
 - **Phone alerts while you use other apps — and their limits.** With alerts enabled, the phone page keeps a looping *inaudible* audio buffer playing so Chrome treats the tab as audible and keeps it alive in the background; chimes, vibration and live updates keep working while you switch to Instagram or other apps, as long as the tab stays open. Closing the browser tab, or a browser that aggressively kills background tabs, stops alerts on plain Wi-Fi HTTP. True push when the browser is closed needs either a native Android app (foreground service) or Web Push over HTTPS (which uses the browser vendor's push service — an external server, so it is deliberately not built in). On HTTPS or `localhost` the page registers `/phone-sw.js` and uses system notifications. There is a **Send test alert** button to verify background delivery on your phone. Phone pairings live in engine memory and are lost when the engine restarts.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.5.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.6.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.

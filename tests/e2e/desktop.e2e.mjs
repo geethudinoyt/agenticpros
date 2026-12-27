@@ -291,6 +291,21 @@ try {
   };
   if (!R.taskPrompt.copied || !R.taskPrompt.mentionsSessionEtiquette) fail(`task prompt wrong: ${taskPrompt.slice(0, 200)}`);
 
+  // flow 5a2 · dashboard prompt composer → agent inbox → ack note shown in the prompt history
+  await page.locator(".prompt-input").fill("Dashboard prompt: verify the notes evidence");
+  await page.locator(".prompt-card").getByRole("button", { name: /Send prompt/i }).click();
+  await page.waitForFunction(
+    () => document.querySelector(".prompt-card")?.textContent?.includes("Dashboard prompt: verify the notes evidence"),
+    null,
+    { timeout: 6000 },
+  );
+  const inbox2 = await tool("get_inbox", { project: "verify-demo" });
+  const gotMsg = inbox2.messages.find((m) => m.body === "Dashboard prompt: verify the notes evidence");
+  if (!gotMsg) fail(`dashboard prompt not in agent inbox: ${JSON.stringify(inbox2)}`);
+  await tool("ack_message", { messageId: gotMsg.id, note: "ack from e2e" });
+  await page.waitForFunction(() => document.querySelector(".prompt-card")?.textContent?.includes("ack from e2e"), null, { timeout: 8000 });
+  R.projectPrompt = { sent: true, deliveredToAgent: true, ackShown: true };
+
   // flow 5b · task board view toggle, status filter from the Task mix bars, and back to list
   await page.getByRole("button", { name: "Board", exact: true }).click();
   await page.waitForSelector(".task-board .kb-card", { timeout: 6000 });
@@ -378,6 +393,35 @@ try {
   await tool("post_update", { project: "taskflow", message: "SSE live update probe 42" });
   await page.waitForFunction(() => document.body.innerText.includes("SSE live update probe 42"), null, { timeout: 8000 });
   R.sse = { latencyMs: Date.now() - t0 };
+
+  // flow 6b · activity full-text search (backend ?q= + UI input)
+  await page.locator(".nav-item", { hasText: "Activity" }).first().click();
+  await page.waitForSelector(".table tbody tr", { timeout: 8000 });
+  await page.locator(".activity-search").fill("SSE live update probe 42");
+  await page.waitForFunction(
+    () => {
+      const rows = [...document.querySelectorAll(".table tbody tr .td-message")];
+      return rows.length > 0 && rows.every((r) => r.textContent?.includes("SSE live update probe"));
+    },
+    null,
+    { timeout: 6000 },
+  );
+  R.activitySearch = { rows: await page.locator(".table tbody tr").count(), filtered: true };
+
+  // flow 6c · companion CLI (dist/command-center.mjs): status / prompt / messages / spawn
+  const cliEnv = { ...process.env, CC_URL: base, CC_TOKEN: token };
+  const cli = (...a) => spawnSync(process.execPath, [join(root, "dist", "command-center.mjs"), ...a], { env: cliEnv, encoding: "utf8", timeout: 20000 });
+  const cliStatus = cli("status");
+  if (cliStatus.status !== 0 || !cliStatus.stdout.includes("Workspace:")) fail(`cli status failed: ${cliStatus.stderr || cliStatus.stdout}`);
+  const cliPrompt = cli("prompt", "CLI prompt: check the release checklist", "--project", "taskflow");
+  if (cliPrompt.status !== 0 || !cliPrompt.stdout.includes("Prompt queued")) fail(`cli prompt failed: ${cliPrompt.stderr || cliPrompt.stdout}`);
+  const cliMessages = cli("messages");
+  if (cliMessages.status !== 0 || !cliMessages.stdout.includes("CLI prompt: check the release checklist")) fail(`cli messages failed: ${cliMessages.stderr || cliMessages.stdout}`);
+  const cliSpawn = cli("spawn", "taskflow");
+  if (cliSpawn.status !== 0 || !cliSpawn.stdout.includes('project "taskflow"') || !cliSpawn.stdout.includes("get_project")) fail(`cli spawn failed: ${cliSpawn.stderr || cliSpawn.stdout}`);
+  const cliDoctor = cli("doctor");
+  if (cliDoctor.status !== 0 || !cliDoctor.stdout.includes("reachable")) fail(`cli doctor failed: ${cliDoctor.stderr || cliDoctor.stdout}`);
+  R.cli = { status: true, prompt: true, messages: true, spawn: true, doctor: true };
 
   // flow 7 · Connect agents page: harness catalog covers every named IDE, searchable, with real snippets
   await page.goto(`${base}/app/#/connect`, { waitUntil: "domcontentloaded" });

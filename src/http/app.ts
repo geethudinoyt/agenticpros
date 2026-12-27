@@ -233,6 +233,7 @@ export function createApp(opts: AppOptions) {
     const offset = Number(c.req.query("offset") ?? 0);
     const result = await getWorkspaceActivity(store, c.get("workspaceId"), {
       project: c.req.query("project"),
+      q: c.req.query("q"),
       limit,
       offset,
     });

@@ -55,10 +55,17 @@ export function ActivityView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [search, setSearch] = useState("");
+  const [searchQ, setSearchQ] = useState("");
 
   useEffect(() => {
     setProjectFilter(initialProject ?? "");
   }, [initialProject]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearchQ(search.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [search]);
 
   useEffect(() => {
     let stop = false;
@@ -67,6 +74,7 @@ export function ActivityView({
       try {
         const res = await api.activity(token, {
           project: projectFilter || undefined,
+          q: searchQ || undefined,
           limit: PAGE,
           offset: 0,
         });
@@ -95,7 +103,7 @@ export function ActivityView({
       stop = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [token, projectFilter, tick, liveTick, onUnauthorized]);
+  }, [token, projectFilter, searchQ, tick, liveTick, onUnauthorized]);
 
   async function loadMore() {
     if (loadingMore || !hasMore) return;
@@ -104,6 +112,7 @@ export function ActivityView({
     try {
       const res = await api.activity(token, {
         project: projectFilter || undefined,
+        q: searchQ || undefined,
         limit: PAGE,
         offset: events.length,
       });
@@ -150,6 +159,14 @@ export function ActivityView({
         title={activeProjectName ? `Activity · ${activeProjectName}` : "Activity"}
         sub="Every plan, task change, verification and decision across the workspace. Refreshes every 5 seconds."
       >
+        <input
+          className="input activity-search"
+          type="search"
+          placeholder="Search messages, tasks, prompts…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          aria-label="Search activity"
+        />
         <select
           className="select"
           value={projectFilter}

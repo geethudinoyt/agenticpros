@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { api } from "../api";
 import { CompletionChart, Ring, StatusBars } from "../charts";
 import { IconBots, IconCopy, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
 import { DecisionCard, EmptyNote, GoalCard, StatusPill } from "../ui";
 import { AgentAvatar } from "../visuals";
-import type { ProjectDetail, TaskStatus } from "../types";
+import type { AgentMessageView, ProjectDetail, TaskStatus } from "../types";
 import { SESSION_STATUS_LABEL, copyText, formatDateTime, formatPct, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner, sessStatusLabel } from "./Overview";
 import { PageHead, BriefText, Timeline } from "./shared";
@@ -29,6 +30,8 @@ function loadTaskView(): "list" | "board" {
 
 export function ProjectView({
   detail,
+  token,
+  liveTick = 0,
   onResolve,
   onVerify,
   onCancel,
@@ -36,6 +39,8 @@ export function ProjectView({
   onConnect,
 }: {
   detail: ProjectDetail;
+  token: string;
+  liveTick?: number;
   onResolve: (
     id: string,
     status: "approved" | "denied" | "answered",
@@ -91,6 +96,47 @@ export function ProjectView({
       openTasks.length > 0 ? `Open tasks:\n${lines.join("\n")}` : "No todo/in-progress tasks — ask the user what to add with add_task.",
       `5. Multi-session etiquette: call list_sessions, then register_session with your agent name and project "${project.slug}". Pick a task nobody else is on, call start_task before working, and complete_task only when acceptance criteria are met — with real evidence (commit, test result, file path). Use block_task if stuck, request_permission then wait_for_decision when you need the user, and end_session with a short summary when done. Never report percentages yourself.`,
     ].join("\n");
+  }
+
+  const [promptBody, setPromptBody] = useState("");
+  const [promptState, setPromptState] = useState<"idle" | "sending" | "sent">("idle");
+  const [promptError, setPromptError] = useState("");
+  const [messages, setMessages] = useState<AgentMessageView[]>([]);
+
+  useEffect(() => {
+    if (!token) return;
+    let stop = false;
+    api
+      .messages(token, 60)
+      .then((res) => {
+        if (stop) return;
+        setMessages(res.messages.filter((m) => !m.projectId || m.project?.slug === project.slug));
+      })
+      .catch(() => {
+        /* non-fatal */
+      });
+    return () => {
+      stop = true;
+    };
+  }, [token, project.slug, liveTick, events.length]);
+
+  async function sendPrompt(e: FormEvent) {
+    e.preventDefault();
+    const body = promptBody.trim();
+    if (!body || promptState === "sending") return;
+    setPromptState("sending");
+    setPromptError("");
+    try {
+      await api.sendPrompt(token, { body, project: project.slug });
+      setPromptBody("");
+      setPromptState("sent");
+      window.setTimeout(() => setPromptState("idle"), 1600);
+      const res = await api.messages(token, 60);
+      setMessages(res.messages.filter((m) => !m.projectId || m.project?.slug === project.slug));
+    } catch (err) {
+      setPromptState("idle");
+      setPromptError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function copyHandoff() {
@@ -398,6 +444,58 @@ export function ProjectView({
           )}
         </div>
         <aside className="stack">
+          <section className="card card-pad prompt-card">
+            <div className="card-head card-head-tight">
+              <div>
+                <h2 className="card-title">Prompt the agents</h2>
+                <p className="card-sub">
+                  Send an instruction straight to this project&#39;s agents — same queue as the phone. They read it with
+                  get_inbox / wait_for_inbox and confirm with ack_message.
+                </p>
+              </div>
+            </div>
+            <form className="prompt-form" onSubmit={(e) => void sendPrompt(e)}>
+              <textarea
+                className="input prompt-input"
+                rows={2}
+                placeholder="e.g. Finish the payment tests, then report evidence…"
+                value={promptBody}
+                onChange={(e) => setPromptBody(e.target.value)}
+                aria-label="Prompt for agents"
+              />
+              {promptError && <p className="form-error">{promptError}</p>}
+              <div className="prompt-form-row">
+                <span className="prompt-hint">Delivered on the agent&#39;s next inbox check</span>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={!promptBody.trim() || promptState === "sending"}
+                >
+                  {promptState === "sending" ? "Sending…" : promptState === "sent" ? "Sent ✓" : "Send prompt"}
+                </button>
+              </div>
+            </form>
+            {messages.length > 0 && (
+              <div className="prompt-history">
+                {messages.slice(0, 6).map((m) => (
+                  <div className={`pmsg pmsg-${m.status}`} key={m.id}>
+                    <div className="pmsg-top">
+                      <span className={`pmsg-pill pmsg-pill-${m.status}`}>
+                        {m.status === "done" ? "Acked" : m.status === "delivered" ? "Delivered" : "Waiting for agent"}
+                      </span>
+                      <span className="pmsg-who">
+                        {m.projectId ? (m.project?.name ?? "Project") : "All agents"}
+                        {m.sessionAgent ? ` · ${m.sessionAgent}` : ""}
+                      </span>
+                      <time title={formatDateTime(m.createdAt)}>{timeAgo(m.createdAt)}</time>
+                    </div>
+                    <p className="pmsg-body">{m.body}</p>
+                    {m.ackNote && <p className="pmsg-note">Agent note: {m.ackNote}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
           <section className="card card-pad">
             <div className="card-head card-head-tight">
               <div>

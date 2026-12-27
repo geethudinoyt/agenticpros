@@ -210,6 +210,9 @@ try {
   );
 
   // 4b · remote prompt from the phone → agent inbox → ack → phone updates fast (SSE)
+  await phone.locator(".quick-chip", { hasText: "Run tests" }).click();
+  const quickVal = await phone.locator("#promptText").inputValue();
+  if (quickVal !== "Run the tests and report the results as evidence.") fail(`quick chip did not fill prompt: ${quickVal}`);
   await phone.locator("#promptText").fill("E2E phone prompt: add the changelog entry");
   await phone.locator("#promptSend").click();
   await phone.waitForFunction(() => document.querySelector("#promptList")?.textContent?.includes("E2E phone prompt"), null, { timeout: 6000 });

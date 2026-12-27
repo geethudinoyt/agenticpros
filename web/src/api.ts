@@ -1,5 +1,6 @@
 import type {
   ActivityPage,
+  AgentMessageView,
   Decision,
   LocalSessionInfo,
   PhonePairInfo,
@@ -138,11 +139,12 @@ export const api = {
 
   activity: (
     token: string,
-    opts: { project?: string; limit?: number; offset?: number } = {},
+    opts: { project?: string; q?: string; limit?: number; offset?: number } = {},
     signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams();
     if (opts.project) params.set("project", opts.project);
+    if (opts.q) params.set("q", opts.q);
     if (opts.limit) params.set("limit", String(opts.limit));
     if (opts.offset) params.set("offset", String(opts.offset));
     const qs = params.toString();
@@ -154,6 +156,11 @@ export const api = {
 
   pairPhone: (token: string) =>
     request<PhonePairInfo>(token, "/api/phone/pair", { method: "POST", body: {} }),
+
+  messages: (token: string, limit = 40) => request<{ messages: AgentMessageView[] }>(token, `/api/messages?limit=${limit}`),
+
+  sendPrompt: (token: string, input: { body: string; project?: string | null; sessionId?: string | null }) =>
+    request<{ message: AgentMessageView }>(token, "/api/messages", { method: "POST", body: input }),
 
   createProject: (
     token: string,

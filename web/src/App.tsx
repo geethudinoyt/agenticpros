@@ -660,6 +660,8 @@ export default function App() {
       body = (
         <ProjectView
           detail={detail}
+          token={token}
+          liveTick={liveTick}
           onResolve={handleResolve}
           onVerify={handleVerify}
           onCancel={handleCancelTask}

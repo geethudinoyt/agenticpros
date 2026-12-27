@@ -92,6 +92,9 @@
   select.prompt-select, textarea.prompt-text { width:100%; background:#0d0f12; color:var(--text); border:1px solid #2a2d34; border-radius:10px; padding:9px 10px; font: inherit; font-size:13px; margin-bottom:8px; outline:none; }
   select.prompt-select:focus, textarea.prompt-text:focus { border-color:#4b5572; }
   textarea.prompt-text { min-height:72px; resize:vertical; line-height:1.5; }
+  .quick-row { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 9px; }
+  .quick-chip { height:28px; padding:0 10px; border-radius:99px; border:1px solid #2a2d34; background:#15181d; color:#b3bac5; font: inherit; font-size:11.5px; font-weight:550; cursor:pointer; }
+  .quick-chip:active { transform: scale(.97); border-color:#4b5572; color:#eef1ff; }
   .prompt-row { display:flex; gap:8px; align-items:center; }
   .prompt-row .btn { flex:1; }
   .card-note { font-size:11px; line-height:1.5; color:#8b919c; margin:6px 0 0; }
@@ -145,6 +148,13 @@
       <h2>Send a prompt to your agents</h2>
       <select id="promptTarget" class="prompt-select" aria-label="Prompt target"></select>
       <textarea id="promptText" class="prompt-text" placeholder="Tell your agents what to do next… e.g. “Finish the payment tests, then report evidence.”" aria-label="Prompt text"></textarea>
+      <div class="quick-row" role="group" aria-label="Quick prompts">
+        <button type="button" class="quick-chip" data-quick="Continue with the next task and report progress.">Continue</button>
+        <button type="button" class="quick-chip" data-quick="Summarize what is done, what is blocked and what is next.">Status summary</button>
+        <button type="button" class="quick-chip" data-quick="Run the tests and report the results as evidence.">Run tests</button>
+        <button type="button" class="quick-chip" data-quick="Commit your work and update the task with a short summary.">Commit &amp; report</button>
+        <button type="button" class="quick-chip" data-quick="Pause and wait for my next instruction.">Pause</button>
+      </div>
       <div class="prompt-row">
         <button id="promptSend" class="btn primary">Send prompt</button>
         <button id="promptRefresh" class="btn" style="flex:0 0 auto;width:auto" title="Refresh" aria-label="Refresh">↻</button>
@@ -610,6 +620,13 @@
       });
   });
   $("promptRefresh").addEventListener("click", function () { if (pollTimer) clearTimeout(pollTimer); poll(); });
+  document.querySelector(".quick-row").addEventListener("click", function (e) {
+    var b = e.target && e.target.closest ? e.target.closest(".quick-chip") : null;
+    if (!b) return;
+    var ta = $("promptText");
+    ta.value = b.getAttribute("data-quick") || "";
+    try { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } catch (err) {}
+  });
   $("testAlert").addEventListener("click", function () {
     notify("Test alert", "If you hear this chime while using another app, background keep-alive alerts are working.");
   });

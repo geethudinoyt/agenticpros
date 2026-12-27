@@ -1,7 +1,7 @@
 import { IconActivity, IconArrowRight, IconBots, IconClock, IconLayers, IconPlug } from "../icons";
 import { EmptyNote } from "../ui";
 import { AgentAvatar, Equalizer } from "../visuals";
-import type { WorkspaceOverview } from "../types";
+import type { SessionView, WorkspaceOverview } from "../types";
 import { SESSION_STATUS_LABEL, formatDateTime, remainingCompact, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner } from "./Overview";
 import { PageHead, Kpi } from "./shared";
@@ -31,6 +31,8 @@ export function AgentsView({
       b.lastSeenAt.localeCompare(a.lastSeenAt),
   );
   const firstRateLimited = sessions.find((s) => s.status === "rate_limited");
+  const quiet = sorted.filter((s) => s.status === "idle" && !s.project && !s.isStale);
+  const primary = sorted.filter((s) => !(s.status === "idle" && !s.project && !s.isStale));
   return (
     <>
       <PageHead
@@ -121,82 +123,26 @@ export function AgentsView({
           </EmptyNote>
         </section>
       ) : (
-        <div className="session-list">
-          {sorted.map((s) => (
-            <article
-              key={s.id}
-              className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""}`}
-            >
-              <div className="sess-avatar">
-                <AgentAvatar name={s.agent} size={42} status={s.status} />
+        <>
+          <div className="session-list">
+            {primary.map((s) => (
+              <SessionCard key={s.id} s={s} onOpenProject={onOpenProject} />
+            ))}
+          </div>
+          {quiet.length > 0 && (
+            <details className="quiet-sessions">
+              <summary>
+                <span className="sess-dot sess-dot-idle" />
+                {quiet.length} connected session{quiet.length === 1 ? "" : "s"} without a project (quiet)
+              </summary>
+              <div className="session-list">
+                {quiet.map((s) => (
+                  <SessionCard key={s.id} s={s} onOpenProject={onOpenProject} />
+                ))}
               </div>
-              <div className="sess-main">
-                <div className="sess-head">
-                  <h3>{s.agent}</h3>
-                  <span className={`sess-pill sess-pill-${s.status}`}>
-                    {SESSION_STATUS_LABEL[s.status]}
-                  </span>
-                  {s.project ? (
-                    <button
-                      type="button"
-                      className="sess-project"
-                      onClick={() => onOpenProject(s.project!.slug)}
-                    >
-                      {s.project.name} <IconArrowRight size={11} />
-                    </button>
-                  ) : (
-                    <span className="sess-project muted">No project</span>
-                  )}
-                  {s.isStale && <span className="sess-stale">check-in stale</span>}
-                </div>
-                <p className="sess-task">
-                  {s.taskTitle ? (
-                    <>
-                      Working on <b>{s.taskTitle}</b>
-                      {s.goalTitle && <span className="sess-goal"> · goal: {s.goalTitle}</span>}
-                    </>
-                  ) : s.status === "rate_limited" ? (
-                    "Paused by rate limit"
-                  ) : (
-                    "No task selected"
-                  )}
-                </p>
-                {s.statusMessage && <p className="sess-note">{s.statusMessage}</p>}
-                {s.status === "rate_limited" && (
-                  <div className="sess-rl">
-                    <IconClock size={15} />
-                    <div>
-                      <strong>
-                        {s.rateLimitExpired
-                          ? "Rate-limit window has reset — waiting for the agent to resume and heartbeat."
-                          : `Progress has stopped because of rate limiting. Resumes ${resetTimeText(s.rateLimitUntil)}.`}
-                      </strong>
-                      <span>
-                        {s.rateLimitWindow ? `${s.rateLimitWindow} · ` : ""}
-                        This page updates automatically once the agent resumes and sends a heartbeat with
-                        status “working”.
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="sess-side">
-                {s.status === "rate_limited" && (
-                  <div className="sess-count" title={resetTimeText(s.rateLimitUntil)}>
-                    <strong>{remainingCompact(s.rateLimitUntil)}</strong>
-                    <span>{s.rateLimitExpired ? "window reset" : "until reset"}</span>
-                  </div>
-                )}
-                <span className="sess-seen" title={formatDateTime(s.lastSeenAt)}>
-                  heartbeat {timeAgo(s.lastSeenAt)}
-                </span>
-                <span className="sess-started" title={formatDateTime(s.startedAt)}>
-                  active {sinceCompact(s.startedAt)}
-                </span>
-              </div>
-            </article>
-          ))}
-        </div>
+            </details>
+          )}
+        </>
       )}
 
       <section className="card card-pad agents-help">
@@ -233,5 +179,82 @@ export function AgentsView({
         </div>
       </section>
     </>
+  );
+}
+
+function SessionCard({ s, onOpenProject }: { s: SessionView; onOpenProject: (slug: string) => void }) {
+  return (
+          <article
+            key={s.id}
+            className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""}`}
+          >
+            <div className="sess-avatar">
+              <AgentAvatar name={s.agent} size={42} status={s.status} />
+            </div>
+            <div className="sess-main">
+              <div className="sess-head">
+                <h3>{s.agent}</h3>
+                <span className={`sess-pill sess-pill-${s.status}`}>
+                  {SESSION_STATUS_LABEL[s.status]}
+                </span>
+                {s.project ? (
+                  <button
+                    type="button"
+                    className="sess-project"
+                    onClick={() => onOpenProject(s.project!.slug)}
+                  >
+                    {s.project.name} <IconArrowRight size={11} />
+                  </button>
+                ) : (
+                  <span className="sess-project muted">No project</span>
+                )}
+                {s.isStale && <span className="sess-stale">check-in stale</span>}
+              </div>
+              <p className="sess-task">
+                {s.taskTitle ? (
+                  <>
+                    Working on <b>{s.taskTitle}</b>
+                    {s.goalTitle && <span className="sess-goal"> · goal: {s.goalTitle}</span>}
+                  </>
+                ) : s.status === "rate_limited" ? (
+                  "Paused by rate limit"
+                ) : (
+                  "No task selected"
+                )}
+              </p>
+              {s.statusMessage && <p className="sess-note">{s.statusMessage}</p>}
+              {s.status === "rate_limited" && (
+                <div className="sess-rl">
+                  <IconClock size={15} />
+                  <div>
+                    <strong>
+                      {s.rateLimitExpired
+                        ? "Rate-limit window has reset — waiting for the agent to resume and heartbeat."
+                        : `Progress has stopped because of rate limiting. Resumes ${resetTimeText(s.rateLimitUntil)}.`}
+                    </strong>
+                    <span>
+                      {s.rateLimitWindow ? `${s.rateLimitWindow} · ` : ""}
+                      This page updates automatically once the agent resumes and sends a heartbeat with
+                      status “working”.
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="sess-side">
+              {s.status === "rate_limited" && (
+                <div className="sess-count" title={resetTimeText(s.rateLimitUntil)}>
+                  <strong>{remainingCompact(s.rateLimitUntil)}</strong>
+                  <span>{s.rateLimitExpired ? "window reset" : "until reset"}</span>
+                </div>
+              )}
+              <span className="sess-seen" title={formatDateTime(s.lastSeenAt)}>
+                heartbeat {timeAgo(s.lastSeenAt)}
+              </span>
+              <span className="sess-started" title={formatDateTime(s.startedAt)}>
+                active {sinceCompact(s.startedAt)}
+              </span>
+            </div>
+          </article>
   );
 }
