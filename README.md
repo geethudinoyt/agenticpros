@@ -71,7 +71,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.3.0)
+# from npm (published as command-center-agent-mcp@0.4.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -136,10 +136,10 @@ Security details:
 | **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 **visual KPIs** (projects with status stack, claimed progress sparkline, verified bar, attention chips, live-session avatars), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, **project cards with a progress ring, per-goal mini bars, trend sparkline and claimed/verified split**, "Agents now" live sessions with agent avatars, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
 | **Progresses** | Overall weighted ring + bar plus a card per project sorted active → planning → complete: project ring, large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
 | **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, connected/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. An open agent whose MCP is reachable but has not called a Command Center tool recently is shown as **Connected** (not "Idle"), and turns **Working** again on the next tool call or heartbeat. Also explains the five session tools. |
-| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
+| **Project** | **Copy task prompt** button (builds a state-aware handoff prompt for starting another agent session on this project: project slug, platform numbers, nextStep, open tasks, multi-session etiquette), Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
 | **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
 | **Activity** | Cross-project event table (time, type, project, detail, actor), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
-| **Connect agents** | One-paste setup prompt + **harness picker for 30 agents and IDEs** (search + grouped chips): Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, Augment Code, Warp, Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI), generic stdio and remote HTTP. Each harness shows where its config lives, how to add the server, a stdio wrapper snippet (and remote HTTP where supported), notes/per-version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **20 tools**. |
+| **Connect agents** | One-paste setup prompt + **harness picker for 53 MCP clients** (search + grouped chips, docs-verified): *terminal agents* — Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, **Kimi Code CLI, Mistral Vibe, iFlow CLI, Grok CLI (xAI), OpenHands**; *AI IDEs* — Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, **JetBrains AI Assistant (IntelliJ/PyCharm/WebStorm/…), Visual Studio (Copilot), Xcode 26, Eclipse (Copilot)**; *VS Code extensions* — Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI); *platforms* — **GitHub Copilot coding agent (cloud), Devin (cloud)**; *chat & assistant apps* — **Claude Desktop, LM Studio, Jan, Cherry Studio, Chatbox, 5ire, Witsy, LibreChat, LobeChat/LobeHub, AnythingLLM, Open WebUI (via mcpo), Raycast**; plus generic stdio and remote HTTP. Each entry shows where its config lives, how to add the server, a copy-ready stdio snippet (and remote HTTP where supported), notes/version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **20 tools**. |
 | **Top bar / sidebar** | **Live** connection chip, **Jump to… command palette (`Ctrl K`)** for views, projects, tasks and actions, project **and task** search in the sidebar (debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
 | **First visit** | With no agents connected yet, opening the dashboard shows a **"Connect your first AI agent"** modal: copy the one-paste setup prompt (works for any agent/IDE), jump to per-harness setup, or dismiss. Dismissal is remembered per browser; the top-bar **Copy agent prompt** chip and Overview hand-off strip stay available. |
 
@@ -194,15 +194,17 @@ UI rules:
 
 ![Phone companion](docs/phone.png)
 
-Click **Pair phone** in the dashboard top bar. The engine shows a 6-character single-use code (valid 10 minutes) and `http://<your-computer-LAN-IP>:8787/phone?code=...` links for the Wi-Fi network you are on. Open the link on the phone (same Wi-Fi) — the code is filled in automatically — and tap **Enable alerts**.
+Click **Pair phone** in the dashboard top bar. The modal shows a **QR code** plus the 6-character single-use code (valid 10 minutes) and `http://<your-computer-LAN-IP>:8787/phone?code=...` links. Scan the QR with the phone camera / Google Lens (same Wi-Fi) — it opens the phone page with the code filled in, pairs automatically, and you tap **Enable alerts**. The QR is rendered entirely in the browser (no external QR service, no data leaves your machine).
 
 ![Pair phone](docs/phone-pair.png)
 
 - **Live view**: overall %, claimed vs verified, progress per project, agents and what each is working on, pending approvals, rate-limit banners, latest activity. Refreshes every 2.5 s against your own engine.
 - **Approve from the phone**: permission / decision / question cards become buttons (Approve, Deny, Send answer). The agent that called `request_permission` and then `wait_for_decision` gets the answer **the moment you tap** and continues.
-- **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. System notifications are used too when the browser grants them.
-- **Add to Home Screen**: the phone page ships a web manifest (`/phone.webmanifest`), icons (192/512 + maskable) and an Apple touch icon, plus an **Install app** button that appears when the browser offers installation. From Chrome's menu choose *Add to Home screen / Install app*. Full standalone install needs a secure context (HTTPS or `localhost`); over plain LAN HTTP Chrome adds a home-screen shortcut with the same icon instead.
-- **Private & local**: the phone page (`web/public/phone.html`, served at `/phone` by the engine) talks only to the engine on your computer over your Wi-Fi. Vercel never sees your phone or your data. Pairing tokens live in engine memory (a restart un-pairs phones; create a new code). Plain-HTTP pages cannot use Web Push, so keep the page open (or added to the home screen) to keep receiving alerts.
+- **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. There is a **Send test alert** button to check it works, and the browser tab title shows the unread count when the tab is in the background.
+- **Doom-scroll safe (background keep-alive)**: once alerts are on, the page plays a looping *inaudible* audio buffer so Chrome keeps the tab "audible" and does not freeze/throttle it — switch to Instagram or any other app and alerts still chime and the live view keeps updating, as long as the tab stays open. No server, no push service: it runs entirely on your laptop's engine and the phone's browser.
+- **System notifications**: on HTTPS or `localhost` the page registers a tiny service worker (`/phone-sw.js`) and posts real system notifications. On plain Wi-Fi HTTP browsers block service workers/push, so alerts are chime + vibration + banner + title count (and `new Notification` where the browser allows it).
+- **Add to Home Screen**: the phone page ships a web manifest (`/phone.webmanifest`), icons (192/512 + maskable) and an Apple touch icon, plus an **Install app** button that appears when the browser offers installation. Over plain LAN HTTP Chrome adds a home-screen shortcut with the same icon.
+- **Private & local**: the phone page (`web/public/phone.html`, served at `/phone` by the engine) talks only to the engine on your computer over your Wi-Fi. Vercel never sees your phone or your data. Pairing tokens live in engine memory (a restart un-pairs phones; create a new code).
 - **Locked down**: `/api/local-session` (which hands out the workspace token) now answers only loopback connections — a request arriving over the LAN address gets `403`. Phone endpoints require the phone token (`x-phone-token`) issued by the one-time pairing code.
 
 ---
@@ -338,7 +340,7 @@ web/src/
   hooks.ts     useContainerWidth (chart sizing), useLiveTick (SSE revision subscription)
   ErrorBoundary.tsx  recoverable crash screen instead of a blank page
   CommandPalette.tsx  Ctrl K palette: views, projects, task search (/api/search) and quick actions
-  harnesses.ts  verified MCP setup catalog for 30 agents/IDEs (where, how, stdio snippet, remote snippet, notes, docs link)
+  harnesses.ts  verified MCP setup catalog for 53 clients — coding agents, IDEs, cloud agents and chat apps (where, how, stdio snippet, remote snippet, notes, docs link)
   visuals.tsx  AgentAvatar (gradient initials + status dot), Sparkline, MiniStack, ClaimBar, Equalizer, seriesFromHistory
   views.tsx    barrel re-exporting the page modules below
   views/       shared.tsx, Overview.tsx (visual KPIs + project cards with ring/goal bars/sparkline),
@@ -352,19 +354,22 @@ web/src/
   styles.css   design system + animations
 
 Overview API note: each project summary also carries `goals` (per-goal percent/verified/taskCount) and `trend` (16-point claimed/verified sparkline resampled from snapshots since project creation), computed in `src/core/ops/overview.ts` + `historyToTrend`.
-web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts)
+web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts, QR auto-pair, background keep-alive)
+web/public/phone-sw.js  notification service worker (used on HTTPS/localhost)
 web/public/phone.webmanifest + phone-icon-*.png  Add to Home Screen manifest and icons
 scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when present)
-tests/            17 unit/integration tests: progress, full loop, create_project, overview/history,
+tests/            18 unit/integration tests: progress, full loop, create_project, overview/history,
                   sessions/rate limits, local-session origins, migrations, dependencies,
                   edit/search/cancel/export/delete/pagination, evidence checks, wait_for_decision,
-                  prompt↔tool contract, stdio MCP wrapper integration
+                  prompt↔tool contract, harness catalog (53 clients, installable snippets, prompt coverage),
+                  stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
-                  phone.e2e.mjs (pair, manifest/icons, approval from phone → wait_for_decision, 100% alert),
+                  phone.e2e.mjs (pair modal QR code, manifest/icons/service worker, background keep-alive + test
+                  alert, approval from phone → wait_for_decision, 100% alert),
                   desktop.e2e.mjs (first-visit setup modal, range selector, KPI/project visuals, Ctrl K command palette,
-                  task search, cancel task, activity filter, edit project, List↔Board toggle, Task mix
-                  click-to-filter for To do, evidence pass for file/commit + 409 failure, delete project,
-                  SSE live refresh, Connect-page harness catalog: 30 chips, Qoder snippet, Hermes search), run-all.mjs
+                  task search, cancel task, activity filter, edit project, Copy task prompt handoff, List↔Board toggle,
+                  Task mix click-to-filter for To do, evidence pass for file/commit + 409 failure, delete project,
+                  SSE live refresh, Connect-page 53-client catalog: Qoder/Command Code snippets, LM Studio + Hermes search), run-all.mjs
 .github/workflows/ci.yml  build + typecheck + unit tests + browser e2e (installs Playwright Chromium) on Node 24
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
@@ -374,9 +379,9 @@ docs/             screenshots
 
 - **Self-reported sessions & rate limits.** The engine trusts what agents send via `register_session` / `heartbeat_session` / `report_rate_limit`; it cannot read provider quota counters. Stale sessions (>5 min without heartbeat) are flagged. **Working vs Connected** reflects Command Center tool activity and heartbeats, not OS process inspection: the stdio wrapper heartbeats every 25 s and only switches to "Connected" after 10 minutes with no Command Center tool call (agent instructions also tell agents to heartbeat while running long commands/builds/tests). An agent that is busy for a long time without touching any Command Center tool or sending a heartbeat shows as Connected until its next call; it is never shown as stopped while the MCP connection is alive.
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
-- **Phone alerts need the page open.** Plain-HTTP LAN pages cannot use Web Push, so the phone shows alerts (chime, vibration, banner, system notification when granted) only while the paired page is open. Phone pairings live in engine memory and are lost when the engine restarts.
+- **Phone alerts while you use other apps — and their limits.** With alerts enabled, the phone page keeps a looping *inaudible* audio buffer playing so Chrome treats the tab as audible and keeps it alive in the background; chimes, vibration and live updates keep working while you switch to Instagram or other apps, as long as the tab stays open. Closing the browser tab, or a browser that aggressively kills background tabs, stops alerts on plain Wi-Fi HTTP. True push when the browser is closed needs either a native Android app (foreground service) or Web Push over HTTPS (which uses the browser vendor's push service — an external server, so it is deliberately not built in). On HTTPS or `localhost` the page registers `/phone-sw.js` and uses system notifications. There is a **Send test alert** button to verify background delivery on your phone. Phone pairings live in engine memory and are lost when the engine restarts.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.3.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.4.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.

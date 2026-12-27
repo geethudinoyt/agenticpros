@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { CompletionChart, Ring, StatusBars } from "../charts";
-import { IconBots, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
+import { IconBots, IconCopy, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
 import { DecisionCard, EmptyNote, GoalCard, StatusPill } from "../ui";
 import { AgentAvatar } from "../visuals";
 import type { ProjectDetail, TaskStatus } from "../types";
-import { SESSION_STATUS_LABEL, formatDateTime, formatPct, resetTimeText, sinceCompact, timeAgo } from "../utils";
+import { SESSION_STATUS_LABEL, copyText, formatDateTime, formatPct, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner, sessStatusLabel } from "./Overview";
 import { PageHead, BriefText, Timeline } from "./shared";
 import { TaskBoard } from "./TaskBoard";
@@ -49,6 +49,7 @@ export function ProjectView({
   const { project, progress, goals, tasks, pendingDecisions, events, history } = detail;
   const [taskView, setTaskView] = useState<"list" | "board">(loadTaskView);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
   function changeTaskView(next: "list" | "board") {
     setTaskView(next);
     try {
@@ -70,6 +71,35 @@ export function ProjectView({
   const doneCount = progress.counts.done + progress.counts.verified;
   const goalsDone = goals.filter((g) => g.taskCount > 0 && g.progress.complete).length;
   const planning = project.status === "planning";
+
+  /** Short, state-aware prompt for starting a new agent session on this project (multi-agent handoff). */
+  function buildHandoffPrompt(): string {
+    const goalName = new Map(goals.map((g) => [g.id, g.title]));
+    const openTasks = tasks.filter((t) => t.status === "todo" || t.status === "in_progress").slice(0, 12);
+    const lines = openTasks.map(
+      (t) =>
+        `  - [${t.status === "in_progress" ? "in progress" : "todo"}] ${t.title}${t.goalId && goalName.has(t.goalId) ? ` (goal: ${goalName.get(t.goalId)})` : ""} · w${t.weight}`,
+    );
+    return [
+      `You are picking up project "${project.slug}" (${project.name}) in Command Center. The "command-center" MCP server is available in this session.`,
+      `1. Call get_project with project "${project.slug}" and read the brief, goals, tasks, pendingDecisions and nextStep.`,
+      `2. Platform numbers (do not recompute or report your own): ${formatPct(progress.percent)}% claimed, ${formatPct(progress.verifiedPercent)}% verified, ${progress.remaining} task(s) remaining.`,
+      pendingDecisions.length > 0
+        ? `3. ${pendingDecisions.length} approval request(s) are already waiting on the user — do not duplicate them; continue with other work.`
+        : "3. No approvals are pending.",
+      `4. nextStep: ${detail.nextStep}`,
+      openTasks.length > 0 ? `Open tasks:\n${lines.join("\n")}` : "No todo/in-progress tasks — ask the user what to add with add_task.",
+      `5. Multi-session etiquette: call list_sessions, then register_session with your agent name and project "${project.slug}". Pick a task nobody else is on, call start_task before working, and complete_task only when acceptance criteria are met — with real evidence (commit, test result, file path). Use block_task if stuck, request_permission then wait_for_decision when you need the user, and end_session with a short summary when done. Never report percentages yourself.`,
+    ].join("\n");
+  }
+
+  async function copyHandoff() {
+    const ok = await copyText(buildHandoffPrompt());
+    if (ok) {
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 1800);
+    }
+  }
 
   function exportPlan() {
     const payload = {
@@ -101,6 +131,9 @@ export function ProjectView({
         }
         sub={<BriefText brief={project.brief} />}
       >
+        <button className="btn btn-ghost" onClick={() => void copyHandoff()} title="Copy a ready-to-paste prompt for starting another agent session on this project">
+          <IconCopy size={14} /> {promptCopied ? "Copied!" : "Copy task prompt"}
+        </button>
         <button className="btn btn-ghost" onClick={onEdit}>
           Edit project
         </button>

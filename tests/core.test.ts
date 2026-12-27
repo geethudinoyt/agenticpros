@@ -897,6 +897,59 @@ test("agent setup prompt names every MCP tool", async () => {
   assert.equal(names.length, 20);
 });
 
+test("harness catalog covers 50+ MCP clients with installable snippets", async () => {
+  const { HARNESSES, harnessPromptLines } = await import("../web/src/harnesses.ts");
+  const { buildAgentSetupPrompt } = await import("../web/src/agentPrompt.ts");
+  assert.ok(HARNESSES.length >= 50, `expected 50+ harnesses, got ${HARNESSES.length}`);
+  const ids = new Set(HARNESSES.map((h: { id: string }) => h.id));
+  assert.equal(ids.size, HARNESSES.length, "duplicate harness ids");
+  const ctx = { token: "cc_test", mcpUrl: "http://127.0.0.1:8787/mcp", apiBase: "http://127.0.0.1:8787" };
+  for (const h of HARNESSES) {
+    assert.ok(h.docs.startsWith("https://"), `${h.id} docs link must be https`);
+    const code = h.code(ctx);
+    assert.ok(code.length > 20, `${h.id} snippet too short`);
+    if (["generic-http", "copilot-coding-agent", "devin-cloud"].includes(h.id)) {
+      assert.ok(code.includes(ctx.mcpUrl), `${h.id} snippet must include the endpoint`);
+    } else assert.ok(code.includes("command-center-agent-mcp"), `${h.id} stdio snippet must run command-center-agent-mcp`);
+    if (h.remote) assert.ok(h.remote(ctx).includes(ctx.mcpUrl), `${h.id} remote snippet must include the endpoint`);
+  }
+  const names = HARNESSES.map((h: { name: string }) => h.name);
+  for (const expected of [
+    "OpenHands",
+    "Kimi Code CLI",
+    "Mistral Vibe",
+    "iFlow CLI",
+    "Grok CLI",
+    "Visual Studio",
+    "JetBrains AI Assistant",
+    "Xcode 26",
+    "Eclipse",
+    "GitHub Copilot coding agent",
+    "Devin (cloud app)",
+    "Claude Desktop",
+    "LM Studio",
+    "Cherry Studio",
+    "LibreChat",
+    "Open WebUI",
+  ]) {
+    assert.ok(names.some((n: string) => n.includes(expected)), `missing harness ${expected}`);
+  }
+  const prompt = buildAgentSetupPrompt({
+    token: ctx.token,
+    mcpUrl: ctx.mcpUrl,
+    dashboardUrl: "http://localhost:5173",
+    workspaceName: "Test",
+    projects: [],
+  });
+  // Coding agents must be listed in the one-paste prompt; chat/cloud-only clients stay out of it.
+  for (const name of ["OpenHands", "Kimi Code CLI", "Mistral Vibe", "iFlow CLI", "Grok CLI", "Visual Studio", "JetBrains AI Assistant", "Xcode 26", "Eclipse (GitHub Copilot)"]) {
+    assert.ok(prompt.includes(name), `prompt missing harness ${name}`);
+  }
+  assert.ok(!prompt.includes("Open WebUI"), "chat apps should not be listed in the coding-agent prompt");
+  assert.ok(!prompt.includes("Claude Desktop"), "Claude Desktop is a chat client, not a coding harness");
+  assert.ok(harnessPromptLines().length >= 35);
+});
+
 test("wait_for_decision returns when the user answers", async () => {
   await api("POST", "/api/projects", { name: "Wait App" });
   const perm = await tool("request_permission", {

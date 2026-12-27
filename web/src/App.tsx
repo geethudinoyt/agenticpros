@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { buildAgentSetupPrompt } from "./agentPrompt";
 import { API_BASE, ApiError, api } from "./api";
@@ -51,6 +52,19 @@ function loadRange(): number {
 function loadToken(): string {
   try {
     return localStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Render a QR code entirely in the browser (no external service) as an SVG data URL. */
+function phoneQrDataUrl(text: string): string {
+  try {
+    const qr = qrcode(0, "M");
+    qr.addData(text);
+    qr.make();
+    const svg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch {
     return "";
   }
@@ -551,6 +565,7 @@ export default function App() {
     );
   }
 
+  const pairQr = pairInfo && pairInfo.urls[0] ? phoneQrDataUrl(pairInfo.urls[0]) : "";
   const paletteActions: PaletteAction[] = [
     { id: "new", label: "New project", sub: "Create a project manually", icon: <IconPlus size={14} />, run: () => setModal("new") },
     { id: "prompt", label: "Copy agent prompt", sub: "Connect any AI agent to this workspace", icon: <IconCopy size={14} />, run: () => void handleCopyPrompt() },
@@ -1030,12 +1045,34 @@ export default function App() {
       {pairInfo && (
         <Modal
           title="Pair your Android phone"
-          subtitle="Open the link on a phone connected to the same Wi-Fi. Everything stays between the phone and this engine — no cloud."
+          subtitle="Scan the QR code with your phone camera on the same Wi-Fi — it opens the phone page and pairs automatically. Everything stays between the phone and this engine, no cloud."
           onClose={() => setPairInfo(null)}
         >
-          <div className="pair-code-row">
-            <div className="pair-code" aria-label={`Pairing code ${pairInfo.code}`}>
-              {pairInfo.code}
+          <div className="pair-grid">
+            <div className="pair-qr">
+              {pairQr ? (
+                <img
+                  src={pairQr}
+                  width={212}
+                  height={212}
+                  alt="QR code — scan with your phone camera to open the Command Center phone page"
+                />
+              ) : (
+                <div className="pair-qr-fallback">QR unavailable — use the link below</div>
+              )}
+            </div>
+            <div className="pair-side">
+              <span className="pair-side-label">Scan with your phone camera</span>
+              <p className="pair-qr-hint">
+                Google Lens, Samsung Camera or any QR scanner opens the phone page on the same Wi-Fi and pairs this
+                phone automatically — then tap <b>Enable alerts</b>.
+              </p>
+              <div className="pair-code" aria-label={`Pairing code ${pairInfo.code}`}>
+                {pairInfo.code}
+              </div>
+              <p className="pair-qr-hint">
+                No camera? Open the link below and type this 6-character code — it is valid for 10 minutes.
+              </p>
             </div>
           </div>
           {pairInfo.ips.length === 0 && (
@@ -1059,20 +1096,26 @@ export default function App() {
           <ol className="pair-steps" style={{ marginTop: 14 }}>
             <li>Keep the phone and this computer on the same Wi-Fi network.</li>
             <li>
-              Open the phone link above (or <code>http://&lt;computer-ip&gt;:{pairInfo.port}/phone</code>)
-              and enter this code — it is valid for 10 minutes.
+              Scan the QR (or open a link above) — the code is entered for you. You can also use{" "}
+              <code>http://&lt;computer-ip&gt;:{pairInfo.port}/phone</code> and type the code.
             </li>
             <li>
-              On the phone tap <b>Enable alerts</b> so a chime, vibration and banner fire when an agent
-              needs your approval, hits a rate limit, or a project reaches 100%.
+              On the phone tap <b>Enable alerts</b> so a chime, vibration and banner fire when an agent needs
+              approval, hits a rate limit, or a project reaches 100%.
+            </li>
+            <li>
+              <b>Use other apps while waiting:</b> once alerts are on, the phone page keeps a silent inaudible
+              audio loop running so Chrome keeps the tab alive in the background — alerts still reach you while
+              you scroll Instagram or switch apps. Keep the tab open (or add it to your home screen); closing the
+              browser stops alerts on plain Wi-Fi HTTP.
             </li>
           </ol>
           <p className="pair-note">
             <b>Private &amp; local:</b> the phone page is served by this engine directly, not by Vercel.
             Approve / Deny / Send answer on the phone and the waiting agent continues immediately via{" "}
-            <code>wait_for_decision</code>. Pairing lasts until the engine restarts. Over plain Wi-Fi
-            browsers cannot show system notifications, so keep the page open (or add it to your home
-            screen): alerts use an in-page banner, chime and vibration.
+            <code>wait_for_decision</code>. Pairing lasts until the engine restarts. Over plain Wi-Fi HTTP browsers
+            cannot show system notifications while the tab is in the background, so alerts use sound, vibration
+            and in-page banners (system notifications work when the page is served over HTTPS or localhost).
           </p>
         </Modal>
       )}

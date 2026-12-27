@@ -103,6 +103,9 @@ try {
     iconChecks[icon] = `${ir.status} ${ir.headers.get("content-type")}`;
   }
   const phoneHtml = await (await fetch(`${base}/phone`)).text();
+  const swRes = await fetch(`${base}/phone-sw.js`);
+  const swText = await swRes.text();
+  const swOk = swRes.status === 200 && (swRes.headers.get("content-type") || "").includes("javascript") && swText.includes("notificationclick");
   const pwa = {
     manifestStatus: manifestRes.status,
     manifestName: manifest?.name,
@@ -112,6 +115,7 @@ try {
     iconChecks,
     htmlLinksManifest: phoneHtml.includes('rel="manifest"'),
     htmlLinksAppleIcon: phoneHtml.includes('rel="apple-touch-icon"'),
+    serviceWorker: swOk,
   };
   if (
     manifestRes.status !== 200 ||
@@ -120,6 +124,7 @@ try {
     (manifest?.icons?.length ?? 0) < 3 ||
     !pwa.htmlLinksManifest ||
     !pwa.htmlLinksAppleIcon ||
+    !swOk ||
     !Object.values(iconChecks).every((v) => v.startsWith("200 image/png"))
   ) {
     fail(`PWA assets broken: ${JSON.stringify(pwa)}`);
@@ -148,6 +153,11 @@ try {
   await desktop.waitForSelector(".pair-code", { timeout: 8000 });
   const code = (await desktop.locator(".pair-code").innerText()).trim();
   if (!/^[A-Z0-9]{6}$/.test(code)) fail(`unexpected pairing code "${code}"`);
+  const qr = await desktop.evaluate(() => {
+    const img = document.querySelector(".pair-qr img");
+    return img ? { present: true, src: img.getAttribute("src") || "" } : { present: false, src: "" };
+  });
+  if (!qr.present || !qr.src.startsWith("data:image/svg+xml")) fail(`pair QR missing: ${JSON.stringify(qr)}`);
   const urls = await desktop.locator(".modal .copy-frame code").allInnerTexts();
   const lanUrl = urls.find((u) => u.includes("/phone?code="));
   if (!lanUrl) fail("pair dialog did not show a phone link");
@@ -175,6 +185,12 @@ try {
   // Enable alerts
   await phone.locator("#alertBtn").click();
   await phone.waitForFunction(() => document.querySelector("#alertBtn")?.classList.contains("on"), null, { timeout: 4000 });
+  const keepAliveSrc = await phone.locator("#keepAlive").evaluate((el) => (el.getAttribute("src") || "").slice(0, 5));
+  const testAlertVisible = await phone.locator("#testAlert").evaluate((el) => !el.classList.contains("hidden"));
+  if (!keepAliveSrc.startsWith("blob:") || !testAlertVisible) fail("background keep-alive / test alert button not active");
+  await phone.locator("#testAlert").click();
+  await phone.waitForFunction(() => document.querySelector("#alertsHere")?.textContent?.includes("Test alert"), null, { timeout: 4000 });
+  const phoneKeepAlive = { keepAliveSrc, testAlertVisible, testAlertShown: true };
 
   // 4 · permission request → phone alert + card → Approve → wait_for_decision resolves
   const prompt = `E2E approval ${Date.now()}: allow the deploy?`;
@@ -209,6 +225,7 @@ try {
         code,
         lanUrl,
         localSessionLoopback: localStatus,
+        phoneKeepAlive,
         pwa,
         phone: { initial, finalOverall },
         approval: { waitedForUser: true, resolved: resolved.status, cardRemoved: true },

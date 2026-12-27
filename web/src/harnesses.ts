@@ -12,7 +12,7 @@ export interface HarnessCtx {
   apiBase: string;
 }
 
-export type HarnessGroup = "Terminal agents" | "AI IDEs" | "VS Code extensions" | "Editors & platforms";
+export type HarnessGroup = "Terminal agents" | "AI IDEs" | "VS Code extensions" | "Editors & platforms" | "Chat & assistant apps";
 
 export interface Harness {
   id: string;
@@ -638,7 +638,371 @@ export const HARNESSES: Harness[] = [
     keywords: "copilot cli github",
   },
 
+  {
+    id: "kimi-code",
+    name: "Kimi Code CLI",
+    group: "Terminal agents",
+    where: "~/.kimi-code/mcp.json (or $KIMI_CODE_HOME/mcp.json) · project: .kimi-code/mcp.json",
+    how: "Add under mcpServers, or run /mcp-config inside the TUI (and /mcp to check status).",
+    code: () => standardJson(),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "Entries with command are stdio; entries with url and no transport are HTTP. Project-level .kimi-code/mcp.json only loads in trusted workspaces.",
+    docs: "https://kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
+    keywords: "kimi moonshot",
+  },
+  {
+    id: "mistral-vibe",
+    name: "Mistral Vibe (Code CLI / VS Code / Desktop)",
+    group: "Terminal agents",
+    where: "Vibe CLI config.toml → [[mcp_servers]] (written for you by `vibe mcp add`); /mcp add inside a session",
+    how: "Run the Vibe CLI command once; the VS Code extension, Desktop and Web sessions share the same Vibe setup.",
+    code: () =>
+      [
+        "# Vibe Code CLI (writes the user config.toml)",
+        "vibe mcp add command-center --transport stdio --command npx --arg -y --arg command-center-agent-mcp",
+        "",
+        "# or append to config.toml",
+        "[[mcp_servers]]",
+        'name = "command-center"',
+        'transport = "stdio"',
+        'command = "npx"',
+        'args = ["-y", "command-center-agent-mcp"]',
+      ].join("\n"),
+    remote: (ctx) =>
+      [
+        `vibe mcp add command-center --url ${ctx.mcpUrl} --header "Authorization: Bearer ${ctx.token}"`,
+        "",
+        "[[mcp_servers]]",
+        'name = "command-center"',
+        'transport = "streamable-http"',
+        `url = "${ctx.mcpUrl}"`,
+        "[mcp_servers.auth]",
+        'type = "static"',
+        `headers = { Authorization = "Bearer ${ctx.token}" }`,
+      ].join("\n"),
+    note: "Check status with /mcp inside a session. Some organisations can block MCP through admin config.",
+    docs: "https://docs.mistral.ai/vibe/code/cli/mcp-servers",
+    keywords: "mistral vibe",
+  },
+  {
+    id: "iflow-cli",
+    name: "iFlow CLI",
+    group: "Terminal agents",
+    where: "~/.iflow/settings.json → mcpServers (also ~/.iflow/mcp/config.json, project .iflow/mcp.json)",
+    how: "Add under mcpServers (shared with the iFlow MCP marketplace).",
+    code: () => standardJson(),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "iFlow CLI also reads Claude Desktop style MCP configs and has a one-click MCP market at platform.iflow.cn.",
+    docs: "https://platform.iflow.cn/en/cli/examples/mcp",
+    keywords: "iflow alibaba 心流",
+  },
+  {
+    id: "grok-cli",
+    name: "Grok CLI (xAI)",
+    group: "Terminal agents",
+    where: "MCP section of Grok's config.toml · also merges ~/.claude.json, .cursor/mcp.json and project .mcp.json",
+    how: "Easiest: add the standard mcpServers entry to project .mcp.json or ~/.claude.json — Grok CLI reads them.",
+    code: () =>
+      [
+        "// Project .mcp.json (also read by Grok CLI), or add to ~/.claude.json",
+        standardJson(),
+      ].join("\n"),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "Priority: Grok config.toml > ~/.claude.json > .cursor/mcp.json > project .mcp.json. Compatibility with Claude/Cursor configs can be disabled in [compat.claude].",
+    docs: "https://docs.x.ai/build/features/mcp-servers",
+    keywords: "grok xai x.ai",
+  },
+  {
+    id: "openhands",
+    name: "OpenHands (Agent Canvas / CLI / Cloud)",
+    group: "Terminal agents",
+    where: "~/.openhands/mcp.json (CLI) · Agent Canvas: Customize → MCP Servers · Cloud: same settings page",
+    how: "CLI: openhands mcp add command-center --transport stdio npx -- -y command-center-agent-mcp — or paste the JSON into ~/.openhands/mcp.json / the Canvas MCP settings.",
+    code: () =>
+      [
+        "# OpenHands CLI",
+        "openhands mcp add command-center --transport stdio npx -- -y command-center-agent-mcp",
+        "",
+        "# ~/.openhands/mcp.json",
+        standardJson(),
+      ].join("\n"),
+    remote: (ctx) =>
+      [
+        `openhands mcp add command-center --transport http ${ctx.mcpUrl} --header "Authorization: Bearer ${ctx.token}"`,
+        "",
+        json({
+          mcpServers: {
+            "command-center": {
+              type: "http",
+              url: ctx.mcpUrl,
+              headers: { Authorization: `Bearer ${ctx.token}` },
+            },
+          },
+        }),
+      ].join("\n"),
+    note: "The old OpenHands CLI is in legacy maintenance; Agent Canvas (local app / Docker) is the maintained local experience and uses the same MCP servers via Customize → MCP Servers. Use /mcp in a conversation to check status.",
+    docs: "https://docs.openhands.dev/openhands/usage/settings/mcp-settings",
+    keywords: "openhands opendevin",
+  },
+
+  {
+    id: "visual-studio",
+    name: "Visual Studio (GitHub Copilot)",
+    group: "AI IDEs",
+    where: "<SolutionDir>\\.mcp.json · %USERPROFILE%\\.mcp.json · .vs\\mcp.json (Visual Studio only for this solution)",
+    how: "Create .mcp.json in the solution folder (or user profile) and add the servers block; Visual Studio Copilot agent mode picks it up. The MCP server dialog can generate the file for you.",
+    code: () =>
+      json({
+        servers: {
+          "command-center": { type: "stdio", command: "npx", args: ["-y", "command-center-agent-mcp"] },
+        },
+      }),
+    remote: (ctx) =>
+      json({
+        servers: {
+          "command-center": { type: "http", url: ctx.mcpUrl, headers: { Authorization: `Bearer ${ctx.token}` } },
+        },
+      }),
+    note: "Visual Studio uses the `servers` shape (like VS Code's classic mcp.json), not `mcpServers`.",
+    docs: "https://learn.microsoft.com/en-us/visualstudio/ide/mcp-servers?view=visualstudio",
+    keywords: "visual studio vs copilot microsoft",
+  },
+  {
+    id: "jetbrains-ai",
+    name: "JetBrains AI Assistant (IntelliJ, PyCharm, WebStorm, GoLand…)",
+    group: "AI IDEs",
+    where: "Settings | Tools | AI Assistant | Model Context Protocol (MCP) → Add",
+    how: "Open the MCP settings, click Add, and paste the mcpServers JSON (or fill name/command/args).",
+    code: () =>
+      [
+        "// Settings | Tools | AI Assistant | Model Context Protocol (MCP) → Add",
+        standardJson(),
+      ].join("\n"),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "Works in every JetBrains IDE that ships the AI Assistant plugin (IntelliJ IDEA, PyCharm, WebStorm, GoLand, PhpStorm, RubyMine, CLion, Rider, DataGrip, RustRover, Android Studio, …). Junie also has its own MCP config — see the JetBrains Junie entry.",
+    docs: "https://www.jetbrains.com/help/ai-assistant/mcp.html",
+    keywords: "jetbrains intellij pycharm webstorm goland phpstorm android studio ai assistant",
+  },
+  {
+    id: "xcode",
+    name: "Xcode 26 (Coding Intelligence)",
+    group: "AI IDEs",
+    where: "Project `.mcp.json` in the repo root · agent config dirs under ~/Library/Developer/Xcode/CodingAssistant/",
+    how: "Add a standard .mcp.json to the project root — the Claude Agent / Codex agents built into Xcode's coding intelligence read project MCP configs directly. Global configs live under ~/Library/Developer/Xcode/CodingAssistant/ClaudeAgentConfig/.claude (and the Codex equivalent).",
+    code: () =>
+      [
+        "// <YourProject>/.mcp.json",
+        standardJson(),
+      ].join("\n"),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "Xcode 26's built-in coding agents use Anthropic/OpenAI agent runtimes; in addition Xcode itself exposes an MCP server for external agents via `claude mcp add --transport stdio xcode -- xcrun mcpbridge`. Enable external-agent access in Xcode > Settings > Intelligence.",
+    docs: "https://developer.apple.com/documentation/xcode/extending-and-customizing-agents",
+    keywords: "xcode apple coding intelligence swift claude codex",
+  },
+  {
+    id: "eclipse-copilot",
+    name: "Eclipse (GitHub Copilot)",
+    group: "AI IDEs",
+    where: "GitHub Copilot for Eclipse → MCP settings (Preferences → GitHub Copilot → MCP servers)",
+    how: "Add MCP servers in the Copilot Eclipse plugin preferences using the standard mcpServers JSON shape.",
+    code: () => standardJson(),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "GitHub Copilot for Eclipse has supported MCP since the August 2025 plugin releases (stdio + remote MCP servers).",
+    docs: "https://docs.github.com/en/copilot",
+    keywords: "eclipse github copilot",
+  },
+
+  /* ------------------------------- chat apps -------------------------------- */
+  {
+    id: "claude-desktop",
+    name: "Claude Desktop",
+    group: "Chat & assistant apps",
+    where: "macOS: ~/Library/Application Support/Claude/claude_desktop_config.json · Windows: %APPDATA%\\Claude\\claude_desktop_config.json",
+    how: "Add under mcpServers and restart Claude Desktop (Settings → Developer → Edit Config opens the file).",
+    code: () => standardJson(),
+    note: "Remote servers are added through Settings → Connectors (custom connector URL); local stdio servers use the JSON above. Desktop Extensions (.mcpb) can also bundle a server.",
+    docs: "https://modelcontextprotocol.io/quickstart/user",
+    keywords: "claude desktop anthropic",
+  },
+  {
+    id: "lm-studio",
+    name: "LM Studio",
+    group: "Chat & assistant apps",
+    where: "LM Studio → Program / MCP settings → Edit mcp.json (commonly ~/.lmstudio/mcp.json)",
+    how: "Add the mcpServers entry to mcp.json (LM Studio 0.3.17+ supports local and remote MCP servers) or use “Add to LM Studio”.",
+    code: () => standardJson(),
+    remote: (ctx) => standardRemoteUrl(ctx),
+    note: "LM Studio follows Cursor's mcp.json notation; enable the server for your loaded model in the MCP panel.",
+    docs: "https://lmstudio.ai/docs/app/mcp",
+    keywords: "lm studio local llm",
+  },
+  {
+    id: "jan",
+    name: "Jan",
+    group: "Chat & assistant apps",
+    where: "Jan → Settings → MCP Servers (data folder mcp_config.json)",
+    how: "Add MCP server in Settings: command npx, args -y command-center-agent-mcp — or paste the JSON.",
+    code: () => standardJson(),
+    note: "Jan is a local-first desktop chat app; exact menu labels vary slightly by version.",
+    docs: "https://jan.ai/docs",
+    keywords: "jan local llm",
+  },
+  {
+    id: "cherry-studio",
+    name: "Cherry Studio",
+    group: "Chat & assistant apps",
+    where: "Settings → MCP Servers → Add Server (stdio)",
+    how: "Add a stdio server: command npx, args -y command-center-agent-mcp — or use the JSON import.",
+    code: () => standardJson(),
+    note: "Cherry Studio accepts the Claude/Cursor mcpServers JSON via “Import from JSON”.",
+    docs: "https://docs.cherry-ai.com",
+    keywords: "cherry studio",
+  },
+  {
+    id: "chatbox",
+    name: "Chatbox",
+    group: "Chat & assistant apps",
+    where: "Settings → MCP → Add MCP Server",
+    how: "Add a stdio server: command npx, args -y command-center-agent-mcp.",
+    code: () => standardJson(),
+    note: "Chatbox AI desktop apps (Windows/macOS/Linux) support MCP tools per chat.",
+    docs: "https://chatboxai.app/help-center",
+    keywords: "chatbox",
+  },
+  {
+    id: "5ire",
+    name: "5ire",
+    group: "Chat & assistant apps",
+    where: "5ire → Tools → MCP → Add MCP Server",
+    how: "Add the JSON entry or fill command npx, args -y command-center-agent-mcp.",
+    code: () => standardJson(),
+    note: "5ire is an open-source desktop AI assistant / MCP client with local knowledge base support.",
+    docs: "https://github.com/nanbingxyz/5ire",
+    keywords: "5ire",
+  },
+  {
+    id: "witsy",
+    name: "Witsy",
+    group: "Chat & assistant apps",
+    where: "Witsy → Settings → MCP Servers",
+    how: "Add a server with command npx, args -y command-center-agent-mcp.",
+    code: () => standardJson(),
+    note: "Witsy is a free open-source desktop AI assistant; MCP servers can be enabled per chat/agent.",
+    docs: "https://github.com/nbonamy/witsy",
+    keywords: "witsy",
+  },
+  {
+    id: "librechat",
+    name: "LibreChat",
+    group: "Chat & assistant apps",
+    where: "librechat.yaml → mcpServers",
+    how: "Add an entry under mcpServers in librechat.yaml and restart LibreChat (self-hosted).",
+    code: () =>
+      [
+        "# librechat.yaml",
+        "mcpServers:",
+        "  command-center:",
+        '    command: "npx"',
+        '    args: ["-y", "command-center-agent-mcp"]',
+        "    timeout: 60000",
+      ].join("\n"),
+    note: "LibreChat self-hosted uses its own YAML MCP format; check your version's docs for optional fields (requires, serverInstructions, etc.).",
+    docs: "https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/mcp_servers",
+    keywords: "librechat",
+  },
+  {
+    id: "lobechat",
+    name: "LobeChat / LobeHub",
+    group: "Chat & assistant apps",
+    where: "LobeChat → Plugins / MCP marketplace → add custom MCP server",
+    how: "Add a custom stdio MCP plugin: command npx, args -y command-center-agent-mcp (MCP servers can also be added as plugins).",
+    code: () => standardJson(),
+    note: "LobeHub offers a hosted MCP marketplace; for local Command Center use the stdio command or a remote URL reachable from LobeChat.",
+    docs: "https://lobehub.com/docs/usage/plugins/mcp",
+    keywords: "lobechat lobehub",
+  },
+  {
+    id: "anythingllm",
+    name: "AnythingLLM",
+    group: "Chat & assistant apps",
+    where: "Settings → Agent Skills / MCP Servers → Add",
+    how: "Enable MCP support in AnythingLLM Desktop/Docker and add command npx, args -y command-center-agent-mcp.",
+    code: () => standardJson(),
+    note: "MCP support is mainly available for AnythingLLM Agents; availability differs Desktop vs Docker builds.",
+    docs: "https://docs.anythingllm.com",
+    keywords: "anythingllm",
+  },
+  {
+    id: "open-webui",
+    name: "Open WebUI (via mcpo)",
+    group: "Chat & assistant apps",
+    where: "Run the mcpo bridge on the machine; then add it as a tool server in Open WebUI",
+    how: "Open WebUI talks to MCP servers through the mcpo proxy (MCP → OpenAPI): start mcpo with the stdio command, then add its URL as a Tool Server in Open WebUI.",
+    code: () =>
+      [
+        "# terminal (on the same machine as the engine)",
+        "uvx mcpo --port 8000 -- npx -y command-center-agent-mcp",
+        "",
+        "# no uv?",
+        "pip install mcpo && mcpo --port 8000 -- npx -y command-center-agent-mcp",
+        "",
+        "# then Open WebUI → Admin → Tools → add http://localhost:8000/command-center",
+      ].join("\n"),
+    note: "The bridge exposes each command as an OpenAPI tool endpoint. Use the engine's remote URL instead if you prefer.",
+    docs: "https://github.com/open-webui/mcpo",
+    keywords: "open webui mcpo",
+  },
+  {
+    id: "raycast",
+    name: "Raycast (AI MCP)",
+    group: "Chat & assistant apps",
+    where: "Raycast → AI → MCP servers (managed in Raycast settings)",
+    how: "Add an MCP server with command npx, args -y command-center-agent-mcp (or paste the JSON).",
+    code: () => standardJson(),
+    note: "Raycast runs MCP servers locally as an MCP host; availability depends on your Raycast version/plan.",
+    docs: "https://www.raycast.com/ai",
+    keywords: "raycast",
+  },
+
   /* --------------------------- editors & platforms -------------------------- */
+  {
+    id: "copilot-coding-agent",
+    name: "GitHub Copilot coding agent (cloud)",
+    group: "Editors & platforms",
+    where: "GitHub repo → Settings → Copilot → Coding agent → MCP configuration (JSON)",
+    how: "Paste an mcpServers block in the repository's Copilot coding agent MCP configuration. The cloud agent needs a URL it can reach — your local engine at 127.0.0.1 is only reachable through a tunnel you control.",
+    code: (ctx) =>
+      json({
+        mcpServers: {
+          "command-center": {
+            type: "http",
+            url: ctx.mcpUrl,
+            headers: { Authorization: `Bearer ${ctx.token}` },
+          },
+        },
+      }),
+    note: "Cloud-only: without a public/secure tunnel the GitHub-hosted agent cannot reach your laptop's engine. For local work use Claude Code / Codex / Copilot in the IDE / Copilot CLI instead.",
+    docs: "https://docs.github.com/en/copilot/how-tos/agents/copilot-coding-agent/extending-copilot-coding-agent-with-mcp",
+    keywords: "github copilot cloud coding agent",
+  },
+  {
+    id: "devin-cloud",
+    name: "Devin (cloud app)",
+    group: "Editors & platforms",
+    where: "Devin app → Settings → MCP servers / MCP Marketplace",
+    how: "Add a custom MCP server with the remote URL and Authorization header (or catalogue server). Devin Cloud needs a publicly reachable endpoint — use a tunnel to your local engine.",
+    code: (ctx) =>
+      [
+        "# Devin Cloud MCP server (needs a reachable URL)",
+        `URL:            ${ctx.mcpUrl}`,
+        `Authorization:  Bearer ${ctx.token}`,
+        "",
+        "# For local sessions on your machine, use the Devin CLI entry instead.",
+      ].join("\n"),
+    note: "Devin's cloud sessions can only reach the internet, not 127.0.0.1; Devin CLI on your machine connects directly with no tunnel.",
+    docs: "https://docs.devin.ai/work-with-devin/mcp",
+    keywords: "devin cognition cloud",
+  },
   {
     id: "generic-stdio",
     name: "Any other MCP client (stdio)",
@@ -672,9 +1036,13 @@ export const HARNESSES: Harness[] = [
   },
 ];
 
-export const HARNESS_GROUPS: HarnessGroup[] = ["Terminal agents", "AI IDEs", "VS Code extensions", "Editors & platforms"];
+export const HARNESS_GROUPS: HarnessGroup[] = ["Terminal agents", "AI IDEs", "VS Code extensions", "Editors & platforms", "Chat & assistant apps"];
 
-/** Compact list for the one-paste prompt (one line per harness). */
+const PROMPT_EXCLUDE = new Set(["copilot-coding-agent", "devin-cloud"]);
+
+/** Compact list for the one-paste prompt (one line per harness an agent could be running in). */
 export function harnessPromptLines(): string[] {
-  return HARNESSES.filter((h) => !h.id.startsWith("generic-")).map((h) => `- ${h.name}: ${h.where.split(" · ")[0]} — ${h.how.replace(/\n/g, " ")}`);
+  return HARNESSES.filter(
+    (h) => !h.id.startsWith("generic-") && h.group !== "Chat & assistant apps" && !PROMPT_EXCLUDE.has(h.id),
+  ).map((h) => `- ${h.name}: ${h.where.split(" · ")[0]} — ${h.how.replace(/\n/g, " ")}`);
 }

@@ -121,9 +121,11 @@
       </div>
     </div>
     <button id="alertBtn" class="btn alert-btn">🔔 Enable alerts (sound + vibration)</button>
+    <button id="testAlert" class="btn alert-btn hidden" style="margin-top:-4px">Send test alert</button>
+    <audio id="keepAlive" loop playsinline preload="auto" style="display:none" aria-hidden="true"></audio>
     <div id="alertsHere"></div>
     <div id="content"></div>
-    <p class="foot">Private by design: data lives in the engine on your computer.<br/>Keep this page open (add it to your home screen) to keep receiving live alerts.</p>
+    <p class="foot">Private by design: data lives in the engine on your computer.<br/>Keep this tab open (or add it to your home screen) — alerts keep working while you use other apps. Closing the browser stops alerts on plain Wi-Fi HTTP.</p>
   </section>
 </div>
 
@@ -142,6 +144,9 @@
   var pollTimer = null;
   var lastState = null;
   var lastUpdated = 0;
+  var silentUrl = "";
+  var swReg = null;
+  var unread = 0;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -202,21 +207,73 @@
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") audioCtx.resume();
       var t0 = audioCtx.currentTime;
-      [880, 1174].forEach(function (f, i) {
+      [880, 1174, 1568].forEach(function (f, i) {
         var o = audioCtx.createOscillator(), g = audioCtx.createGain();
         o.type = "sine"; o.frequency.value = f;
-        g.gain.setValueAtTime(0.0001, t0 + i * 0.16); g.gain.exponentialRampToValueAtTime(0.2, t0 + i * 0.16 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.16 + 0.14);
-        o.connect(g); g.connect(audioCtx.destination); o.start(t0 + i * 0.16); o.stop(t0 + i * 0.16 + 0.15);
+        var at = t0 + i * 0.17;
+        g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.32, at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+        o.connect(g); g.connect(audioCtx.destination); o.start(at); o.stop(at + 0.18);
       });
+    } catch (e) {}
+  }
+  // A looping, inaudible WAV keeps Chrome treating this tab as audible, so timers and
+  // background playback keep running while the user switches to Instagram / other apps.
+  function silentWavUrl() {
+    if (silentUrl) return silentUrl;
+    try {
+      var rate = 8000, samples = 4000, buf = new ArrayBuffer(44 + samples), view = new DataView(buf);
+      function str(off, s) { for (var i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); }
+      str(0, "RIFF"); view.setUint32(4, 36 + samples, true); str(8, "WAVE"); str(12, "fmt ");
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+      str(36, "data"); view.setUint32(40, samples, true);
+      for (var i = 0; i < samples; i++) view.setUint8(44 + i, 128);
+      silentUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+    } catch (e) { silentUrl = ""; }
+    return silentUrl;
+  }
+  function startKeepAlive() {
+    var el = $("keepAlive");
+    if (!el || !alertsEnabled) return;
+    try {
+      if (!el.getAttribute("src")) { el.src = silentWavUrl(); el.volume = 0.05; }
+      var p = el.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function stopKeepAlive() {
+    var el = $("keepAlive");
+    try { if (el) { el.pause(); el.removeAttribute("src"); } } catch (e) {}
+  }
+  function requestSystemPermission() {
+    if (!("Notification" in window) || Notification.permission !== "default") return Promise.resolve();
+    try { return Notification.requestPermission().catch(function () {}); } catch (e) { return Promise.resolve(); }
+  }
+  function systemNotify(title, body) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    var opts = { body: body, icon: "/phone-icon-192.png", badge: "/phone-icon-192.png", tag: "command-center-" + Date.now() };
+    try {
+      if (window.isSecureContext && navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+        navigator.serviceWorker.getRegistration().then(function (reg) {
+          if (reg && reg.showNotification) reg.showNotification(title, opts);
+          else try { new Notification(title, opts); } catch (e) {}
+        }).catch(function () {});
+      } else {
+        new Notification(title, opts);
+      }
     } catch (e) {}
   }
   function notify(title, body) {
     alerts.unshift({ title: title, body: body, at: Date.now() });
     alerts = alerts.slice(0, 20);
     renderAlerts();
+    if (document.hidden) {
+      unread += 1;
+      document.title = "(" + unread + ") " + title + " — Command Center";
+    }
     if (!alertsEnabled) return;
     try { if (navigator.vibrate) navigator.vibrate([140, 70, 140]); } catch (e) {}
-    try { if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body: body, tag: "command-center-" + Date.now() }); } catch (e) {}
+    systemNotify(title, body);
     sound();
   }
   function renderAlerts() {
@@ -230,16 +287,22 @@
   }
   function updateAlertBtn() {
     var b = $("alertBtn");
-    if (alertsEnabled) { b.classList.add("on"); b.textContent = "🔔 Alerts on · sound, vibration" + ("Notification" in window && Notification.permission === "granted" ? " + system" : ""); }
+    var sys = "Notification" in window && Notification.permission === "granted";
+    if (alertsEnabled) { b.classList.add("on"); b.textContent = "🔔 Alerts on · sound, vibration, background" + (sys ? " + system" : ""); }
     else { b.classList.remove("on"); b.textContent = "🔔 Enable alerts (sound + vibration)"; }
+    show($("testAlert"), alertsEnabled);
   }
   async function enableAlerts() {
     alertsEnabled = true;
     try { localStorage.setItem(ALERTS_KEY, "1"); } catch (e) {}
     try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") await audioCtx.resume(); } catch (e) {}
-    if ("Notification" in window && Notification.permission === "default") { try { await Notification.requestPermission(); } catch (e) {} }
+    startKeepAlive();
+    await requestSystemPermission();
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      try { swReg = await navigator.serviceWorker.register("/phone-sw.js"); } catch (e) {}
+    }
     updateAlertBtn();
-    notify("Alerts are on", "You will be notified when an agent needs approval, hits a rate limit, or a project reaches 100%.");
+    notify("Alerts are on", "You will be notified when an agent needs approval, hits a rate limit, or a project reaches 100%. Background keep-alive is running — switch apps freely, just keep this tab open.");
   }
 
   function processAlerts(s) {
@@ -347,6 +410,12 @@
   $("claimBtn").addEventListener("click", function () { claim($("code").value); });
   $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") claim($("code").value); });
   $("alertBtn").addEventListener("click", function () { enableAlerts().catch(function () {}); });
+  $("testAlert").addEventListener("click", function () {
+    notify("Test alert", "If you hear this chime while using another app, background keep-alive alerts are working.");
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { unread = 0; document.title = "Command Center — Phone"; }
+  });
   var installEvt = null;
   window.addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); installEvt = e; show($("installBtn"), true); });
   window.addEventListener("appinstalled", function () { installEvt = null; show($("installBtn"), false); });
@@ -381,7 +450,11 @@
     if (codeParam) { $("code").value = codeParam.toUpperCase(); claim(codeParam); }
   }
   // Unlock audio on first tap anywhere (mobile browsers need a gesture).
-  document.addEventListener("pointerdown", function once() { try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch (e) {} }, { once: true });
+  document.addEventListener("pointerdown", function once() {
+    try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch (e) {}
+    if (alertsEnabled) startKeepAlive();
+  }, { once: true });
+  if (alertsEnabled) { updateAlertBtn(); startKeepAlive(); }
 })();
 </script>
 </body>

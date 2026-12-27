@@ -93,7 +93,7 @@ export function ConnectView({
     <>
       <PageHead
         title="Connect agents"
-        sub={`Setup for ${HARNESSES.length - 2}+ agents and IDEs — every one uses the same local MCP (auto-starts the engine + session tracking). Pick your harness, paste the snippet, paste the one-paste prompt, done.`}
+        sub={`Setup for ${HARNESSES.length} MCP clients — coding agents, IDEs and assistant apps all use the same local MCP (auto-starts the engine + session tracking). Pick your client, paste the snippet, paste the one-paste prompt, done.`}
       />
 
       <section className="card card-pad handoff-connect">

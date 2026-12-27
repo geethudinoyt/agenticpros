@@ -172,6 +172,7 @@ try {
   const pageErrors = [];
   const consoleErrors = [];
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   page.on("console", (m) => {
@@ -279,6 +280,17 @@ try {
   if ((await page.locator(".modal").count()) !== 0) fail("edit modal did not close after saving");
   R.editProject = { namePrefilled: true, repoPathPrefilled: true, briefSaved: true };
 
+  // flow 5a · "Copy task prompt" builds a state-aware multi-agent handoff prompt
+  await page.getByRole("button", { name: /Copy task prompt/i }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent?.includes("Copied!")), null, { timeout: 5000 });
+  const taskPrompt = await page.evaluate(() => navigator.clipboard.readText());
+  R.taskPrompt = {
+    copied: taskPrompt.includes('project "verify-demo"') && taskPrompt.includes("get_project") && taskPrompt.includes("nextStep"),
+    mentionsSessionEtiquette: taskPrompt.includes("register_session") && taskPrompt.includes("complete_task"),
+    length: taskPrompt.length,
+  };
+  if (!R.taskPrompt.copied || !R.taskPrompt.mentionsSessionEtiquette) fail(`task prompt wrong: ${taskPrompt.slice(0, 200)}`);
+
   // flow 5b · task board view toggle, status filter from the Task mix bars, and back to list
   await page.getByRole("button", { name: "Board", exact: true }).click();
   await page.waitForSelector(".task-board .kb-card", { timeout: 6000 });
@@ -371,15 +383,26 @@ try {
   await page.goto(`${base}/app/#/connect`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".harness-chip", { timeout: 10000 });
   const harnessCount = await page.locator(".harness-chip").count();
-  const chipNames = await page.locator(".harness-chip").allInnerTexts();
-  const requiredHarnesses = ["Google Antigravity", "Qoder", "Devin CLI", "Command Code", "Claude Code", "OpenCode", "Kilo Code", "Zed", "Hermes Agent", "Cursor", "Windsurf", "Cline", "Roo Code", "Continue", "GitHub Copilot (VS Code)", "Kiro (AWS)", "Trae", "Amp", "Goose (Block)", "Crush (Charm)", "Factory Droid", "Warp", "JetBrains Junie"];
+  const chipNames = (await page.locator(".harness-chip").allInnerTexts()).join(" | ");
+  const requiredHarnesses = [
+    "Google Antigravity", "Qoder", "Devin CLI", "Command Code", "Claude Code", "OpenCode", "Kilo Code", "Zed", "Hermes Agent",
+    "Cursor", "Windsurf", "Cline", "Roo Code", "Continue", "GitHub Copilot (VS Code)", "Kiro (AWS)", "Trae", "Amp", "Goose (Block)",
+    "Crush (Charm)", "Factory Droid", "Warp", "JetBrains Junie", "OpenHands", "Kimi Code CLI", "Mistral Vibe", "iFlow CLI",
+    "Grok CLI", "Visual Studio", "JetBrains AI Assistant", "Xcode 26", "Eclipse (GitHub Copilot)", "coding agent (cloud)",
+    "Devin (cloud app)", "Claude Desktop", "LM Studio", "Cherry Studio", "LibreChat", "AnythingLLM", "Open WebUI", "Raycast",
+  ];
   const missingHarnesses = requiredHarnesses.filter((n) => !chipNames.includes(n));
-  if (harnessCount < 25 || missingHarnesses.length > 0) fail(`harness catalog incomplete (${harnessCount}): missing ${missingHarnesses.join(", ")}`);
+  if (harnessCount < 50 || missingHarnesses.length > 0) fail(`harness catalog incomplete (${harnessCount}): missing ${missingHarnesses.join(", ")}`);
   await page.locator(".harness-chip", { hasText: "Qoder" }).click();
   await page.waitForFunction(() => document.querySelector(".harness-detail h3")?.textContent === "Qoder", null, { timeout: 5000 });
   const qoderCode = await page.locator(".harness-detail .copy-frame code").first().innerText();
   if (!qoderCode.includes("command-center-agent-mcp")) fail("Qoder snippet missing stdio command");
   await page.locator(".harness-detail .copy-frame code").nth(1).waitFor({ timeout: 3000 });
+  // Chat-client entry renders too (not just coding IDEs)
+  await page.locator(".harness-search").fill("lm studio");
+  await page.waitForFunction(() => document.querySelectorAll(".harness-chip").length === 1, null, { timeout: 5000 });
+  await page.locator(".harness-chip", { hasText: "LM Studio" }).click();
+  await page.waitForFunction(() => document.querySelector(".harness-detail h3")?.textContent === "LM Studio", null, { timeout: 5000 });
   await page.locator(".harness-search").fill("hermes");
   await page.waitForFunction(() => document.querySelectorAll(".harness-chip").length === 1, null, { timeout: 5000 });
   await page.locator(".harness-chip", { hasText: "Hermes Agent" }).click();

@@ -171,6 +171,14 @@ root.get("/phone.webmanifest", (c) => {
   c.header("cache-control", "public, max-age=300");
   return c.body(readFileSync(file, "utf8"));
 });
+root.get("/phone-sw.js", (c) => {
+  const file = phoneAsset("phone-sw.js");
+  if (!file) return c.json({ error: "Not found" }, 404);
+  c.header("content-type", "application/javascript; charset=utf-8");
+  c.header("cache-control", "no-cache");
+  c.header("service-worker-allowed", "/");
+  return c.body(readFileSync(file, "utf8"));
+});
 const PHONE_ICONS: Array<[string, string]> = [
   ["/phone-icon-180.png", "phone-icon-180.png"],
   ["/phone-icon-192.png", "phone-icon-192.png"],

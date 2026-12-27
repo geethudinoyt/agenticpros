@@ -6254,3 +6254,77 @@ textarea.input {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* ------------------------------ pair phone QR ------------------------------ */
+
+.pair-grid {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.pair-qr {
+  flex-shrink: 0;
+  width: 212px;
+  height: 212px;
+  padding: 10px;
+  border-radius: 16px;
+  background: #ffffff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.85);
+}
+.pair-qr img {
+  display: block;
+  width: 192px;
+  height: 192px;
+  border-radius: 4px;
+}
+.pair-qr-fallback {
+  color: #333;
+  font-size: 11px;
+  text-align: center;
+  padding: 10px;
+}
+.pair-side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pair-side-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #8b919c;
+}
+.pair-side .pair-code {
+  font-size: 26px;
+  padding: 11px 6px;
+  margin: 0;
+}
+.pair-qr-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #9aa1ac;
+}
+.pair-qr-hint b {
+  color: #c3c8d0;
+  font-weight: 600;
+}
+@media (max-width: 560px) {
+  .pair-grid {
+    flex-direction: column;
+    align-items: center;
+  }
+  .pair-side {
+    align-items: center;
+    text-align: center;
+  }
+  .pair-side .pair-code {
+    width: 100%;
+  }
+}

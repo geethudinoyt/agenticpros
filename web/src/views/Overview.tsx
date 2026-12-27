@@ -295,7 +295,18 @@ export function OverviewView({
   const attention = totals.pendingDecisions + totals.blockedTasks;
   const claimedSeries = seriesFromHistory(overview.history, "percent", 26);
   const verifiedSeries = seriesFromHistory(overview.history, "verifiedPercent", 26);
-  const liveSessions = overview.sessions.sessions.filter((s) => s.status !== "stopped");
+  // Attention-first order: rate-limited, waiting, working on a project, connected, unassigned.
+  const sessionRank = (s: SessionView): number => {
+    if (s.status === "rate_limited") return 0;
+    if (s.status === "waiting") return 1;
+    if (s.status === "working") return s.project ? 2 : 3;
+    if (s.status === "idle") return s.project ? 4 : 5;
+    return 6;
+  };
+  const rankedSessions = [...overview.sessions.sessions].sort(
+    (a, b) => sessionRank(a) - sessionRank(b) || b.lastSeenAt.localeCompare(a.lastSeenAt),
+  );
+  const liveSessions = rankedSessions.filter((s) => s.status !== "stopped");
 
   return (
     <>
@@ -485,7 +496,7 @@ export function OverviewView({
                 </button>
               </div>
               <ul className="mini-sessions">
-                {overview.sessions.sessions.slice(0, 5).map((s) => (
+                {rankedSessions.slice(0, 6).map((s) => (
                   <li key={s.id} className={`mini-sess mini-sess-${s.status}`}>
                     <AgentAvatar name={s.agent} size={30} status={s.status} />
                     <div className="mini-sess-body">
