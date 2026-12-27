@@ -19,10 +19,28 @@ let token = "";
 let rpcId = 0;
 
 async function main() {
+  const isDefaultLocal = /^https?:\/\/(127\.0\.0\.1|localhost):8787\/?$/.test(BASE);
+  // Demo data is opt-in: never mix fake projects/sessions into the real local workspace by accident.
+  if (isDefaultLocal && process.env.SEED_DEMO !== "1") {
+    console.error("");
+    console.error("  This script adds DEMO data: 4 fictional projects and fictional agent sessions.");
+    console.error("  It is meant for screenshots and UI demos, not for your real work.");
+    console.error("  Refusing to add it to your real local workspace on http://127.0.0.1:8787.");
+    console.error("");
+    console.error("  If you really want the demo (it will fill this workspace with fake data):");
+    console.error("    PowerShell:  $env:SEED_DEMO=\"1\"; npm run seed");
+    console.error("    bash/zsh:    SEED_DEMO=1 npm run seed");
+    console.error("  To get rid of demo data again: stop the engine, delete data/command-center.sqlite*,");
+    console.error("  data/local-token.txt and data/demo-token.txt, then start the engine again.");
+    console.error("");
+    console.error("  For REAL use: skip seeding. Paste the dashboard's agent setup prompt into your agent");
+    console.error("  and real projects/sessions will appear as the agent reports them.");
+    console.error("");
+    process.exit(1);
+  }
   // 1. Use the local engine's workspace when available (zero-paste mode),
   //    otherwise bootstrap a fresh workspace like a hosted setup would.
   const localTokenFile = resolve("data/local-token.txt");
-  const isDefaultLocal = /^https?:\/\/(127\.0\.0\.1|localhost):8787\/?$/.test(BASE);
   let tokenCandidate = process.env.CC_TOKEN?.trim() ?? "";
   if (!tokenCandidate && isDefaultLocal && existsSync(localTokenFile)) {
     tokenCandidate = readFileSync(localTokenFile, "utf8").trim();

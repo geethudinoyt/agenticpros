@@ -34,12 +34,13 @@ Requirements: Node 24+ (built and tested on Node 26), npm.
 ```bash
 npm install
 npm run dev            # local engine on http://127.0.0.1:8787 (creates data/local-token.txt automatically)
-npm run seed           # optional: seed 4 demo projects + live sessions into the engine's workspace
 ```
 
 Open **http://127.0.0.1:8787/** — the branded local landing page — and press **Open dashboard** (`/app/`), or run `npm run dev` in `web/` and open `http://127.0.0.1:5173`. Either way the dashboard finds the engine and signs in automatically. **You never paste a token.**
 
-For the demo, `npm run seed` adds:
+A fresh workspace is **empty — real data only**. Nothing is seeded automatically: projects, goals, tasks and agent sessions appear only when your agents report them over MCP (paste the dashboard's **Copy agent prompt** into your agent).
+
+**Demo data is opt-in only.** `npm run seed` refuses to run against the default engine (`http://127.0.0.1:8787`) unless you explicitly pass `SEED_DEMO=1` (PowerShell: `$env:SEED_DEMO="1"; npm run seed`), because it fills the workspace with fake projects and fake agent sessions for screenshots. It adds:
 
 | Project | Progress | What it shows |
 | --- | --- | --- |
@@ -48,7 +49,7 @@ For the demo, `npm run seed` adds:
 | Pulse Mobile — Habit Tracker | 30% claimed · 10% verified | working + idle sessions |
 | Portfolio Redesign | 0% | still planning — waiting for an agent |
 
-Demo history is spread across the last ~12 days for trend charts (local SQLite only; real work always uses real timestamps). If the local workspace already has projects, `seed` stops with a reset hint: delete `data/command-center.sqlite*` and `data/local-token.txt`, restart the engine, seed again.
+Demo history is spread across the last ~12 days for trend charts (local SQLite only; real work always uses real timestamps). To remove demo data: stop the engine, delete `data/command-center.sqlite*`, `data/local-token.txt` and `data/demo-token.txt`, then start the engine again.
 
 ### Install the MCP in an agent (zero config)
 
