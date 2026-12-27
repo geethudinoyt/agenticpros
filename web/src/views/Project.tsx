@@ -3,13 +3,21 @@ import { CompletionChart, Ring, StatusBars } from "../charts";
 import { IconBots, IconDownload, IconLayers, IconPlug, IconSpark } from "../icons";
 import { DecisionCard, EmptyNote, GoalCard, StatusPill } from "../ui";
 import { AgentAvatar } from "../visuals";
-import type { ProjectDetail } from "../types";
+import type { ProjectDetail, TaskStatus } from "../types";
 import { SESSION_STATUS_LABEL, formatDateTime, formatPct, resetTimeText, sinceCompact, timeAgo } from "../utils";
 import { RateLimitBanner, sessStatusLabel } from "./Overview";
 import { PageHead, BriefText, Timeline } from "./shared";
 import { TaskBoard } from "./TaskBoard";
 
 const TASK_VIEW_KEY = "cc_task_view";
+const STATUS_FILTER_LABEL: Record<TaskStatus, string> = {
+  todo: "To do",
+  in_progress: "In progress",
+  blocked: "Blocked",
+  done: "Claimed",
+  verified: "Verified",
+  cancelled: "Cancelled",
+};
 
 function loadTaskView(): "list" | "board" {
   try {
@@ -40,6 +48,7 @@ export function ProjectView({
 }) {
   const { project, progress, goals, tasks, pendingDecisions, events, history } = detail;
   const [taskView, setTaskView] = useState<"list" | "board">(loadTaskView);
+  const [statusFilter, setStatusFilter] = useState<TaskStatus | null>(null);
   function changeTaskView(next: "list" | "board") {
     setTaskView(next);
     try {
@@ -48,7 +57,14 @@ export function ProjectView({
       /* ignore */
     }
   }
-  const ungrouped = tasks.filter((t) => !t.goalId);
+  const visibleTasks = statusFilter ? tasks.filter((t) => t.status === statusFilter) : tasks;
+  const filteredGoals = goals
+    .map((g) => ({ goal: g, tasks: visibleTasks.filter((t) => t.goalId === g.id) }))
+    .filter((x) => x.tasks.length > 0);
+  const filteredUngrouped = visibleTasks.filter((t) => !t.goalId);
+  function selectStatus(status: TaskStatus | null) {
+    setStatusFilter(status);
+  }
   const claimedOnly = Math.max(0, progress.percent - progress.verifiedPercent);
   const remainingWeight = Math.round((progress.totalWeight - progress.completedWeight) * 10) / 10;
   const doneCount = progress.counts.done + progress.counts.verified;
@@ -274,11 +290,13 @@ export function ProjectView({
       </div>
 
       <div className="content-grid">
-        <div className="stack">
+        <div className="stack" id="tasks-section">
           {tasks.length > 0 && (
             <div className="section-head tasks-head">
               <h2>Goals &amp; tasks</h2>
-              <span className="section-count">{tasks.length}</span>
+              <span className="section-count">
+                {statusFilter ? `${visibleTasks.length}/${tasks.length}` : tasks.length}
+              </span>
               <div className="view-toggle" role="group" aria-label="Task view">
                 <button
                   type="button"
@@ -297,21 +315,44 @@ export function ProjectView({
               </div>
             </div>
           )}
+          {statusFilter && (
+            <div className="task-filter-bar" role="status">
+              <span className={`task-filter-dot task-filter-dot-${statusFilter}`} />
+              <span className="task-filter-text">
+                Showing <b>{STATUS_FILTER_LABEL[statusFilter]}</b> tasks · <b>{visibleTasks.length}</b> of{" "}
+                {tasks.length}
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => selectStatus(null)}>
+                Show all tasks
+              </button>
+            </div>
+          )}
           {taskView === "board" && tasks.length > 0 && (
-            <TaskBoard tasks={tasks} goals={goals} onVerify={onVerify} />
+            <TaskBoard tasks={tasks} goals={goals} onVerify={onVerify} onlyStatus={statusFilter} />
           )}
           {taskView === "list" &&
-            goals.map((g) => (
-              <GoalCard
-                key={g.id}
-                goal={g}
-                tasks={tasks.filter((t) => t.goalId === g.id)}
-                onVerify={onVerify}
-                onCancel={onCancel}
-              />
+            filteredGoals.map(({ goal: g, tasks: gt }) => (
+              <GoalCard key={g.id} goal={g} tasks={gt} onVerify={onVerify} onCancel={onCancel} />
             ))}
-          {taskView === "list" && ungrouped.length > 0 && (
-            <GoalCard tasks={ungrouped} onVerify={onVerify} onCancel={onCancel} />
+          {taskView === "list" && filteredUngrouped.length > 0 && (
+            <GoalCard tasks={filteredUngrouped} onVerify={onVerify} onCancel={onCancel} />
+          )}
+          {tasks.length > 0 && visibleTasks.length === 0 && (
+            <section className="card card-pad">
+              <EmptyNote
+                icon={<IconLayers size={18} />}
+                title="No tasks in this status"
+                text="Pick another bar from the Task mix, or show all tasks again."
+              >
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => selectStatus(null)}
+                  style={{ marginTop: 10 }}
+                >
+                  Show all tasks
+                </button>
+              </EmptyNote>
+            </section>
           )}
           {tasks.length === 0 && (
             <section className="card card-pad">
@@ -328,10 +369,10 @@ export function ProjectView({
             <div className="card-head card-head-tight">
               <div>
                 <h2 className="card-title">Task mix</h2>
-                <p className="card-sub">Tasks by status</p>
+                <p className="card-sub">Tasks by status · click a bar to show those tasks</p>
               </div>
             </div>
-            <StatusBars counts={progress.counts} />
+            <StatusBars counts={progress.counts} active={statusFilter} onSelect={selectStatus} />
           </section>
           <section className="card card-pad activity-card">
             <div className="card-head card-head-tight">

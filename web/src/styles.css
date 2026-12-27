@@ -5124,7 +5124,7 @@ textarea.input {
   animation: avatarPulse 2s ease-out infinite;
 }
 .avatar-status-idle {
-  background: #8b919c;
+  background: #7fa3d9;
 }
 .avatar-status-waiting {
   background: #b9adf5;
@@ -6008,4 +6008,249 @@ textarea.input {
   .kb-card:hover {
     transform: none;
   }
+}
+
+/* --------------------------- clickable task mix bars --------------------- */
+
+.mix-col {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 3px 0 2px;
+  font: inherit;
+  color: inherit;
+  border-radius: 8px;
+  transition: background 0.14s ease;
+}
+.mix-col:disabled {
+  opacity: 1;
+}
+.mix-col.clickable {
+  cursor: pointer;
+}
+.mix-col.clickable:hover,
+.mix-col.hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+.mix-col.active {
+  background: rgba(165, 180, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(165, 180, 255, 0.28);
+}
+.mix-col.active .mix-label {
+  color: #dfe3ff;
+}
+.mix-col.active .mix-track {
+  border-bottom-color: rgba(165, 180, 255, 0.4);
+}
+.mix-col:focus-visible {
+  outline: 1px solid rgba(165, 180, 255, 0.55);
+  outline-offset: 1px;
+}
+.task-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(165, 180, 255, 0.24);
+  background: rgba(165, 180, 255, 0.08);
+  font-size: 12px;
+  color: #c9d0e0;
+}
+.task-filter-text b {
+  color: #eef0f3;
+  font-weight: 600;
+}
+.task-filter-bar .btn {
+  margin-left: auto;
+}
+.task-filter-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #6d7480;
+}
+.task-filter-dot-todo {
+  background: #8b919c;
+}
+.task-filter-dot-in_progress {
+  background: #6ea8dc;
+}
+.task-filter-dot-blocked {
+  background: var(--amber);
+}
+.task-filter-dot-done {
+  background: var(--accent);
+}
+.task-filter-dot-verified {
+  background: var(--green);
+}
+.task-filter-dot-cancelled {
+  background: #4a505b;
+}
+
+/* ------------------------- harness picker (Connect) ----------------------- */
+
+.harness-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.harness-search {
+  width: 100%;
+}
+.harness-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 248px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.harness-group-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #69707b;
+  margin-bottom: 5px;
+}
+.harness-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.harness-chip {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid #262b33;
+  background: #15181d;
+  color: #b3bac5;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.harness-chip:hover {
+  border-color: #3a4150;
+  color: #e8ebf0;
+}
+.harness-chip.active {
+  border-color: rgba(165, 180, 255, 0.55);
+  background: rgba(165, 180, 255, 0.14);
+  color: #eef1ff;
+}
+.harness-empty {
+  font-size: 12px;
+  color: #8b919c;
+  padding: 6px 0;
+}
+.harness-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid #22262d;
+  background: #101216;
+}
+.harness-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.harness-detail-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: #f0f2f5;
+}
+.harness-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: #1b1f26;
+  color: #8b919c;
+  border: 1px solid #262b33;
+}
+.harness-how {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #b3bac5;
+}
+.harness-facts {
+  margin: 0;
+  font-size: 11.5px;
+  color: #8b919c;
+}
+.harness-facts div {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.harness-facts dt {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #69707b;
+  flex-shrink: 0;
+  width: 44px;
+}
+.harness-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.harness-facts code {
+  font-size: 11px;
+  color: #b6c2dc;
+  background: #161a20;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.harness-detail .copy-frame code {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+}
+
+/* ------------------------------ welcome modal ----------------------------- */
+
+.welcome-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.welcome-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.welcome-steps > div {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.welcome-steps strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #eef0f3;
+}
+.welcome-steps p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #8b919c;
+}
+.welcome-harnesses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }

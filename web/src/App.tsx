@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { buildAgentSetupPrompt } from "./agentPrompt";
 import { API_BASE, ApiError, api } from "./api";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
+import { HARNESSES } from "./harnesses";
 import { useLiveTick } from "./hooks";
 import {
   IconActivity,
@@ -78,6 +79,8 @@ export default function App() {
   const [taskResults, setTaskResults] = useState<SearchResults["tasks"]>([]);
   const [rangeDays, setRangeDays] = useState<number>(loadRange);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  const welcomeChecked = useRef(false);
   const liveTick = useLiveTick(token);
   const searchRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -142,6 +145,28 @@ export default function App() {
     setConnError(null);
     setAuthMessage(message || "Your token was rejected. Paste a valid workspace token.");
   }, []);
+
+  // First visit with no connected agents → offer the one-paste setup prompt for any agent/IDE.
+  useEffect(() => {
+    if (!overview || welcomeChecked.current) return;
+    welcomeChecked.current = true;
+    if (overview.sessions.summary.total > 0) return;
+    try {
+      if (localStorage.getItem("cc_welcome_done") === "1") return;
+    } catch {
+      /* ignore */
+    }
+    setWelcomeOpen(true);
+  }, [overview]);
+
+  function dismissWelcome() {
+    setWelcomeOpen(false);
+    try {
+      localStorage.setItem("cc_welcome_done", "1");
+    } catch {
+      /* ignore */
+    }
+  }
 
   useEffect(() => {
     if (!toast) return;
@@ -917,6 +942,82 @@ export default function App() {
         </div>
       </main>
 
+      {welcomeOpen &&
+        (() => {
+          const named = HARNESSES.filter((h) => !h.id.startsWith("generic-"));
+          return (
+            <Modal
+              title="Connect your first AI agent"
+              subtitle={`One setup prompt works for every MCP-capable agent — ${named.length}+ harnesses including Antigravity, Claude Code, OpenCode, Codex, Cursor, Qoder, Devin, Command Code, Kilo, Zed, Hermes, Windsurf, Cline, Roo, Amp, Warp, Kiro and Trae.`}
+              onClose={dismissWelcome}
+            >
+              <div className="welcome-body">
+                <div className="welcome-steps">
+                  <div>
+                    <span className="step-n">1</span>
+                    <div>
+                      <strong>Copy the setup prompt</strong>
+                      <p>It already contains your engine URL, workspace token and live project state.</p>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="step-n">2</span>
+                    <div>
+                      <strong>Paste it as the first message in your agent</strong>
+                      <p>
+                        The agent installs the Command Center MCP in itself (stdio wrapper or remote HTTP),
+                        registers its session, then creates or picks the project for your repository and submits a plan.
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="step-n">3</span>
+                    <div>
+                      <strong>Keep working normally</strong>
+                      <p>
+                        Goals, weighted tasks, parallel sessions, rate limits and approval requests appear here in
+                        real time — from every agent and every project on this machine.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <div className="welcome-harnesses" aria-label="Supported agents and IDEs">
+                  {named.slice(0, 18).map((h) => (
+                    <span className="kpi-chip" key={h.id}>
+                      {h.name}
+                    </span>
+                  ))}
+                  <span className="kpi-chip">+{named.length - 18} more</span>
+                </div>
+                <div className="form-actions">
+                  <button type="button" className="btn btn-ghost" onClick={dismissWelcome}>
+                    Not now
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      dismissWelcome();
+                      navigate({ name: "connect" });
+                    }}
+                  >
+                    Setup per agent / IDE
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void handleCopyPrompt();
+                      dismissWelcome();
+                    }}
+                  >
+                    <IconCopy size={14} /> Copy setup prompt
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          );
+        })()}
       {modal === "new" && <NewProjectModal onClose={() => setModal(null)} onCreate={handleCreate} />}
       {editOpen && detail && (
         <EditProjectModal

@@ -13,14 +13,16 @@ export function TaskBoard({
   tasks,
   goals,
   onVerify,
+  onlyStatus = null,
 }: {
   tasks: Task[];
   goals: GoalWithProgress[];
   onVerify: (taskId: string) => Promise<void>;
+  onlyStatus?: TaskStatus | null;
 }) {
   const goalTitle = new Map(goals.map((g) => [g.id, g.title]));
   const hasCancelled = tasks.some((t) => t.status === "cancelled");
-  const columns: Column[] = [
+  const allColumns: Column[] = [
     { key: "todo", label: "To do", tone: "todo" },
     { key: "in_progress", label: "In progress", tone: "progress" },
     { key: "blocked", label: "Blocked", tone: "blocked" },
@@ -28,6 +30,7 @@ export function TaskBoard({
     { key: "verified", label: "Verified", tone: "verified" },
     ...(hasCancelled ? [{ key: "cancelled" as TaskStatus, label: "Cancelled", tone: "cancelled" }] : []),
   ];
+  const columns = onlyStatus ? allColumns.filter((c) => c.key === onlyStatus) : allColumns;
   const groups = new Map<TaskStatus, Task[]>(columns.map((c) => [c.key, []]));
   for (const t of tasks) groups.get(t.status)?.push(t);
 

@@ -1,19 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "../api";
+import { HARNESSES, HARNESS_GROUPS, type Harness } from "../harnesses";
 import { IconCheck, IconCopy, IconSpark } from "../icons";
 import { CopyBlock } from "../ui";
 import type { ProjectSummary } from "../types";
 import { HandoffPromptPreview } from "./Overview";
 import { PageHead } from "./shared";
 
-export type HarnessTab = "auto" | "claude" | "opencode" | "http";
-
-export const TABS: Array<{ key: HarnessTab; label: string }> = [
-  { key: "auto", label: "Auto install (stdio)" },
-  { key: "claude", label: "Claude Code · remote" },
-  { key: "opencode", label: "OpenCode · remote" },
-  { key: "http", label: "Any remote MCP" },
-];
+const DEFAULT_HARNESS = "claude-code";
 
 export const LOOP_STEPS: Array<{ title: string; body: string }> = [
   {
@@ -69,12 +63,24 @@ export function ConnectView({
   onCopyPrompt: () => void;
 }) {
   const [slug, setSlug] = useState(defaultSlug ?? projects[0]?.project.slug ?? "");
-  const [tab, setTab] = useState<HarnessTab>("auto");
+  const [harnessId, setHarnessId] = useState(DEFAULT_HARNESS);
+  const [harnessQuery, setHarnessQuery] = useState("");
   const mcpUrl = `${API_BASE}/mcp`;
+  const ctx = useMemo(() => ({ token, mcpUrl, apiBase: API_BASE }), [token, mcpUrl]);
 
   useEffect(() => {
     if (!slug && projects[0]) setSlug(projects[0].project.slug);
   }, [projects, slug]);
+
+  const harness: Harness = HARNESSES.find((h) => h.id === harnessId) ?? HARNESSES[0];
+  const filteredHarnesses = useMemo(() => {
+    const q = harnessQuery.trim().toLowerCase();
+    if (!q) return HARNESSES;
+    return HARNESSES.filter((h) =>
+      `${h.name} ${h.group} ${h.where} ${h.keywords ?? ""}`.toLowerCase().includes(q),
+    );
+  }, [harnessQuery]);
+  const visibleGroups = HARNESS_GROUPS.filter((g) => filteredHarnesses.some((h) => h.group === g));
 
   const promptProject = slug || "<project-slug>";
   const prompt =
@@ -83,91 +89,11 @@ export function ConnectView({
     `Then follow nextStep exactly: call start_task before working, call complete_task with real evidence (commit, test result, file path) only when acceptance criteria are met, block_task when stuck, and request_permission when you need my approval. ` +
     `Never report percentages yourself.`;
 
-  const opencodeConfig = JSON.stringify(
-    {
-      $schema: "https://opencode.ai/config.json",
-      mcp: {
-        "command-center": {
-          type: "remote",
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${token}` },
-          enabled: true,
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const httpConfig = JSON.stringify(
-    {
-      mcpServers: {
-        "command-center": {
-          type: "http",
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const claudeCommand = `claude mcp add --transport http command-center ${mcpUrl} \\\n  --header "Authorization: Bearer ${token}"`;
-  const localMcpConfig = JSON.stringify(
-    {
-      mcp: {
-        "command-center": {
-          type: "local",
-          command: ["npx", "-y", "command-center-agent-mcp"],
-          enabled: true,
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const autoSnippet = [
-    "# Claude Code — stdio MCP (auto-starts the engine + manages the session)",
-    "claude mcp add command-center -- npx -y command-center-agent-mcp",
-    "",
-    "# From a local checkout (works before the package is published):",
-    "claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs",
-    "",
-    "# OpenCode — merge into opencode.json",
-    localMcpConfig,
-    "",
-    "# Before publishing, use  \"command\": [\"node\", \"/absolute/path/to/command-center/dist/mcp.mjs\"]",
-  ].join("\n");
-
-  let snippet = "";
-  let snippetNote = "";
-  switch (tab) {
-    case "auto":
-      snippet = autoSnippet;
-      snippetNote =
-        "The stdio MCP package command-center-agent-mcp starts the local engine itself (127.0.0.1:8787, data in ~/.command-center), reads the machine token, registers a session from the agent's initialize info, heartbeats it, follows task context, pauses on rate limits and ends it on exit. Install it once and the dashboard (Vercel or /app/) sees the session immediately. On Windows, prefix npx with cmd /c if your client doesn't resolve .cmd shims. The raw bridge (node dist/bridge.mjs) still works if you only want forwarding.";
-      break;
-    case "claude":
-      snippet = claudeCommand;
-      snippetNote =
-        "Run once on the machine where Claude Code runs (engine already running). Then start a session in the project and tell it to call get_project.";
-      break;
-    case "opencode":
-      snippet = opencodeConfig;
-      snippetNote =
-        "Merge into opencode.json (project or global). The MCP server shows up as command-center in every session.";
-      break;
-    case "http":
-      snippet = httpConfig;
-      snippetNote =
-        "Any client that speaks Streamable HTTP MCP can connect. Use the endpoint and Authorization header from the left if your client asks for fields instead of JSON.";
-      break;
-  }
-
   return (
     <>
       <PageHead
         title="Connect agents"
-        sub="Install the local MCP (auto engine + session tracking), or point any coding agent at the remote endpoint with your workspace token. One connection works for every project — the agent picks it by slug."
+        sub={`Setup for ${HARNESSES.length - 2}+ agents and IDEs — every one uses the same local MCP (auto-starts the engine + session tracking). Pick your harness, paste the snippet, paste the one-paste prompt, done.`}
       />
 
       <section className="card card-pad handoff-connect">
@@ -282,29 +208,89 @@ export function ConnectView({
         </div>
 
         <div className="stack">
-          <section className="card card-pad">
+          <section className="card card-pad harness-card">
             <div className="card-head card-head-tight">
               <div>
                 <h2 className="card-title">Register with your agent</h2>
-                <p className="card-sub">Pick your harness. Escaping and header syntax differ per client.</p>
+                <p className="card-sub">
+                  Pick your harness — {HARNESSES.length} documented. The stdio wrapper is recommended for all of them
+                  (auto-starts the local engine, no token needed); remote HTTP is shown where supported.
+                </p>
               </div>
             </div>
-            <div className="tabs" role="tablist" aria-label="Agent harness">
-              {TABS.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === t.key}
-                  className={`tab ${tab === t.key ? "active" : ""}`}
-                  onClick={() => setTab(t.key)}
-                >
-                  {t.label}
-                </button>
-              ))}
+            <div className="harness-picker">
+              <input
+                className="input harness-search"
+                placeholder="Search agents & IDEs — Antigravity, Qoder, Devin, Command Code, Kilo, Zed, Hermes…"
+                value={harnessQuery}
+                onChange={(e) => setHarnessQuery(e.target.value)}
+                aria-label="Search harnesses"
+              />
+              <div className="harness-groups" role="group" aria-label="Choose your agent or IDE">
+                {visibleGroups.map((group) => (
+                  <div className="harness-group" key={group}>
+                    <span className="harness-group-label">{group}</span>
+                    <div className="harness-chips">
+                      {filteredHarnesses
+                        .filter((h) => h.group === group)
+                        .map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            className={`harness-chip ${harness.id === h.id ? "active" : ""}`}
+                            onClick={() => setHarnessId(h.id)}
+                            aria-pressed={harness.id === h.id}
+                            title={h.where}
+                          >
+                            {h.name}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                ))}
+                {filteredHarnesses.length === 0 && (
+                  <p className="harness-empty">
+                    No harness matches “{harnessQuery}”. Pick “Any other MCP client (stdio)” and use the stdio command.
+                  </p>
+                )}
+              </div>
             </div>
-            <CopyBlock value={snippet} />
-            <p className="tab-note">{snippetNote}</p>
+            <div className="harness-detail">
+              <div className="harness-detail-head">
+                <h3>{harness.name}</h3>
+                <span className="harness-badge">{harness.group}</span>
+              </div>
+              <p className="harness-how">{harness.how}</p>
+              <dl className="harness-facts">
+                <div>
+                  <dt>Where</dt>
+                  <dd>
+                    <code>{harness.where}</code>
+                  </dd>
+                </div>
+              </dl>
+              <div className="stack stack-sm">
+                <CopyBlock
+                  label="Stdio wrapper (recommended) — auto-starts the engine, tracks the session"
+                  value={harness.code(ctx)}
+                />
+                {harness.remote && (
+                  <CopyBlock
+                    label="Remote HTTP endpoint (optional — engine must be running)"
+                    value={harness.remote(ctx)}
+                  />
+                )}
+              </div>
+              {harness.note && <p className="tab-note">{harness.note}</p>}
+              <p className="tab-note">
+                Windows tip: if the client cannot launch <code>npx</code> directly, use command <code>cmd</code> with
+                args <code>["/c","npx","-y","command-center-agent-mcp"]</code>. Local checkout instead of npm:{" "}
+                <code>node /path/to/command-center/dist/mcp.mjs</code>. Docs:{" "}
+                <a href={harness.docs} target="_blank" rel="noreferrer noopener" className="link-inline">
+                  MCP setup for {harness.name} ↗
+                </a>
+              </p>
+            </div>
           </section>
 
           <section className="card card-pad">

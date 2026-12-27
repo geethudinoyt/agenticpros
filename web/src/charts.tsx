@@ -5,7 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useContainerWidth } from "./hooks";
-import type { ActivityDay, HistoryPoint, ProgressCounts } from "./types";
+import type { ActivityDay, HistoryPoint, ProgressCounts, TaskStatus } from "./types";
 import { formatClock, formatPct, formatShortDate } from "./utils";
 
 const ACCENT = "#a5b4ff";
@@ -376,59 +376,75 @@ export function ActivityBars({ days }: { days: ActivityDay[] }) {
 
 /* ------------------------------ status mix bars --------------------------- */
 
-export function StatusBars({ counts }: { counts: ProgressCounts }) {
+export function StatusBars({
+  counts,
+  active = null,
+  onSelect,
+}: {
+  counts: ProgressCounts;
+  active?: TaskStatus | null;
+  onSelect?: (status: TaskStatus | null) => void;
+}) {
   const [hover, setHover] = useState<number | null>(null);
-  const items: Array<{ label: string; value: number; color: string }> = [
-    { label: "Verified", value: counts.verified, color: "var(--green)" },
-    { label: "Claimed", value: counts.done, color: "var(--accent)" },
-    { label: "In progress", value: counts.in_progress, color: "#6ea8dc" },
-    { label: "Blocked", value: counts.blocked, color: "var(--amber)" },
-    { label: "To do", value: counts.todo, color: "#3d434d" },
+  const items: Array<{ status: TaskStatus; label: string; value: number; color: string }> = [
+    { status: "verified", label: "Verified", value: counts.verified, color: "var(--green)" },
+    { status: "done", label: "Claimed", value: counts.done, color: "var(--accent)" },
+    { status: "in_progress", label: "In progress", value: counts.in_progress, color: "#6ea8dc" },
+    { status: "blocked", label: "Blocked", value: counts.blocked, color: "var(--amber)" },
+    { status: "todo", label: "To do", value: counts.todo, color: "#3d434d" },
   ];
   const max = Math.max(1, ...items.map((i) => i.value));
   const total = items.reduce((sum, i) => sum + i.value, 0);
-  const active = hover !== null ? items[hover] : null;
+  const hoveredItem = hover !== null ? items[hover] : null;
   return (
-    <div className="mix" role="img" aria-label="Task count by status" onPointerLeave={() => setHover(null)}>
-      {items.map((item, i) => (
-        <div
-          key={item.label}
-          className={`mix-col ${hover === i ? "hover" : ""}`}
-          title={`${item.label}: ${item.value}`}
-          tabIndex={0}
-          onPointerEnter={() => setHover(i)}
-          onFocus={() => setHover(i)}
-          onBlur={() => setHover(null)}
-        >
-          <span className="mix-val" style={hover === i && item.value > 0 ? { color: item.color } : undefined}>
-            {item.value}
-          </span>
-          <div className="mix-track">
-            <span
-              className="mix-bar"
-              style={{
-                height:
-                  item.value === 0
-                    ? "2px"
-                    : `${Math.max(6, Math.round((item.value / max) * 100))}%`,
-                background: item.value === 0 ? "#262a31" : item.color,
-                animationDelay: `${i * 45}ms`,
-              }}
-            />
-          </div>
-          <span className="mix-label">{item.label}</span>
-        </div>
-      ))}
-      {active && hover !== null && (
-        <div
-          className="mix-tip"
-          role="tooltip"
-          style={{ left: `${((hover + 0.5) / items.length) * 100}%` }}
-        >
-          <strong style={{ color: active.color }}>{active.label}</strong>
+    <div
+      className="mix"
+      role="group"
+      aria-label="Tasks by status — click a bar to filter the task list"
+      onPointerLeave={() => setHover(null)}
+    >
+      {items.map((item, i) => {
+        const isActive = active === item.status;
+        const clickable = Boolean(onSelect);
+        return (
+          <button
+            key={item.label}
+            type="button"
+            data-status={item.status}
+            className={`mix-col ${hover === i ? "hover" : ""} ${isActive ? "active" : ""} ${clickable ? "clickable" : ""}`}
+            title={`${item.label}: ${item.value} task${item.value === 1 ? "" : "s"}${clickable ? " — click to show these tasks" : ""}`}
+            aria-label={`${item.label}: ${item.value} task${item.value === 1 ? "" : "s"}${clickable ? " — click to show them" : ""}`}
+            aria-pressed={clickable ? isActive : undefined}
+            disabled={!clickable}
+            onPointerEnter={() => setHover(i)}
+            onFocus={() => setHover(i)}
+            onBlur={() => setHover(null)}
+            onClick={() => onSelect?.(isActive ? null : item.status)}
+          >
+            <span className="mix-val" style={hover === i && item.value > 0 ? { color: item.color } : undefined}>
+              {item.value}
+            </span>
+            <span className="mix-track">
+              <span
+                className="mix-bar"
+                style={{
+                  height: item.value === 0 ? "2px" : `${Math.max(6, Math.round((item.value / max) * 100))}%`,
+                  background: item.value === 0 ? "#262a31" : isActive ? item.color : item.value === counts.todo ? "#5b6270" : item.color,
+                  animationDelay: `${i * 45}ms`,
+                }}
+              />
+            </span>
+            <span className="mix-label">{item.label}</span>
+          </button>
+        );
+      })}
+      {hoveredItem && hover !== null && (
+        <div className="mix-tip" role="tooltip" style={{ left: `${((hover + 0.5) / items.length) * 100}%` }}>
+          <strong style={{ color: hoveredItem.color }}>{hoveredItem.label}</strong>
           <span>
-            {active.value} task{active.value === 1 ? "" : "s"}
-            {total > 0 ? ` · ${Math.round((active.value / total) * 100)}% of tasks` : ""}
+            {hoveredItem.value} task{hoveredItem.value === 1 ? "" : "s"}
+            {total > 0 ? ` · ${Math.round((hoveredItem.value / total) * 100)}% of tasks` : ""}
+            {onSelect ? " · click to show" : ""}
           </span>
         </div>
       )}

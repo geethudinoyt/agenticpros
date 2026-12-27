@@ -10,7 +10,9 @@
  *      pasting in agent config). CC_TOKEN overrides for remote engines.
  *   4. It forwards stdio MCP JSON-RPC to the engine's /mcp endpoint.
  *   5. It registers a session automatically from initialize.clientInfo, sends
- *      heartbeats (switching to idle after inactivity), attaches project/task
+ *      heartbeats (after 10 min without a Command Center tool call it reports
+ *      "idle", which the dashboard shows as "Connected" — the agent app is open
+ *      and reachable, just between tracked steps), attaches project/task
  *      context from start_task/complete_task/plan calls, honours explicit
  *      session tools (adopting register_session, pausing on report_rate_limit),
  *      and ends the session when the client disconnects.
@@ -28,7 +30,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const baseUrl = (process.env.CC_URL ?? "http://127.0.0.1:8787").replace(/\/+$/, "");
 const endpoint = `${baseUrl}/mcp`;
 const HEARTBEAT_MS = Math.max(200, Number(process.env.CC_HEARTBEAT_MS ?? 25_000) || 25_000);
-const IDLE_AFTER_MS = Math.max(200, Number(process.env.CC_IDLE_AFTER_MS ?? 150_000) || 150_000);
+const IDLE_AFTER_MS = Math.max(200, Number(process.env.CC_IDLE_AFTER_MS ?? 600_000) || 600_000);
 
 let token = (process.env.CC_TOKEN ?? "").trim();
 let sessionId: string | null = null;

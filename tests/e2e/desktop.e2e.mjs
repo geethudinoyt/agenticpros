@@ -60,6 +60,38 @@ try {
   }
   if (!up) fail(`engine did not start:\n${engineLog}`);
   const token = readFileSync(tokenFile, "utf8").trim();
+  const R = {};
+
+  // 1b · launch browser and verify the first-visit setup prompt on an empty workspace (no sessions yet)
+  const channels = process.env.E2E_CHANNEL ? [process.env.E2E_CHANNEL] : ["chrome", "msedge", undefined];
+  for (const channel of channels) {
+    try {
+      browser = await chromium.launch(channel ? { channel, headless: true } : { headless: true });
+      break;
+    } catch {
+      /* try next browser */
+    }
+  }
+  if (!browser) fail("no Chrome/Edge/Chromium available (set E2E_CHANNEL to a Playwright channel)");
+  {
+    const ctx0 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const p0 = await ctx0.newPage();
+    await p0.goto(`${base}/app/#/`, { waitUntil: "domcontentloaded" });
+    await p0.waitForSelector(".modal", { timeout: 12000 });
+    const welcomeText = (await p0.locator(".modal").innerText()).replace(/\s+/g, " ");
+    if (!welcomeText.includes("Connect your first AI agent") || !/Copy setup prompt/i.test(welcomeText)) {
+      fail(`welcome modal missing setup prompt: ${welcomeText.slice(0, 160)}`);
+    }
+    R.welcome = {
+      title: "Connect your first AI agent",
+      harnessChips: await p0.locator(".welcome-harnesses .kpi-chip").count(),
+      copyButton: await p0.getByRole("button", { name: /Copy setup prompt/i }).count(),
+    };
+    await p0.getByRole("button", { name: "Not now" }).click();
+    await p0.waitForFunction(() => document.querySelectorAll(".modal").length === 0, null, { timeout: 5000 });
+    R.welcome.dismissed = true;
+    await ctx0.close();
+  }
 
   // 2 · seed the demo workspace into this throwaway engine
   const seed = spawnSync(
@@ -136,19 +168,7 @@ try {
   await complete("Commit work", "committed", [{ type: "commit", ref: commitHash }]);
   await complete("Fix absent file", "claims fixed", [{ type: "file", ref: "missing.txt" }]);
 
-  // 5 · browser
-  const channels = process.env.E2E_CHANNEL ? [process.env.E2E_CHANNEL] : ["chrome", "msedge", undefined];
-  for (const channel of channels) {
-    try {
-      browser = await chromium.launch(channel ? { channel, headless: true } : { headless: true });
-      break;
-    } catch {
-      /* try next browser */
-    }
-  }
-  if (!browser) fail("no Chrome/Edge/Chromium available (set E2E_CHANNEL to a Playwright channel)");
-
-  const R = {};
+  // 5 · browser page for the dashboard flows
   const pageErrors = [];
   const consoleErrors = [];
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -259,13 +279,32 @@ try {
   if ((await page.locator(".modal").count()) !== 0) fail("edit modal did not close after saving");
   R.editProject = { namePrefilled: true, repoPathPrefilled: true, briefSaved: true };
 
-  // flow 5b · task board view toggle (and back to list)
+  // flow 5b · task board view toggle, status filter from the Task mix bars, and back to list
   await page.getByRole("button", { name: "Board", exact: true }).click();
   await page.waitForSelector(".task-board .kb-card", { timeout: 6000 });
   R.board = { columns: await page.locator(".kb-col").count(), cards: await page.locator(".kb-card").count() };
   if (R.board.cards !== 4 || R.board.columns !== 5) fail(`task board wrong: ${JSON.stringify(R.board)}`);
+  await page.locator('.mix-col[data-status="todo"]').scrollIntoViewIfNeeded();
+  await page.locator('.mix-col[data-status="todo"]').click();
+  await page.waitForFunction(() => document.querySelectorAll(".kb-col").length === 1, null, { timeout: 5000 });
+  if ((await page.locator(".kb-card").count()) !== 1) fail("board status filter did not limit cards");
+  await page.locator(".task-filter-bar").getByRole("button", { name: "Show all tasks" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".kb-col").length === 5, null, { timeout: 5000 });
   await page.getByRole("button", { name: "List", exact: true }).click();
   await page.waitForSelector(".goal .task-list .task", { timeout: 6000 });
+
+  // flow 5c · clicking the "To do" bar in the Task mix shows only todo tasks in the list
+  await page.locator('.mix-col[data-status="todo"]').click();
+  await page.waitForSelector(".task-filter-bar", { timeout: 5000 });
+  const filteredTitles = await page.locator(".task-list .task .task-title").allInnerTexts();
+  R.taskFilter = {
+    bar: (await page.locator(".task-filter-bar").innerText()).replace(/\s+/g, " ").trim(),
+    titles: filteredTitles,
+    pressed: await page.locator('.mix-col[data-status="todo"]').getAttribute("aria-pressed"),
+  };
+  if (filteredTitles.length !== 1 || filteredTitles[0] !== "Temp chore") fail(`todo filter wrong: ${JSON.stringify(filteredTitles)}`);
+  await page.locator(".task-filter-bar").getByRole("button", { name: "Show all tasks" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".task-list .task").length === 4, null, { timeout: 6000 });
 
   const rowA = page.locator(".task", { hasText: "Write notes" });
   await rowA.scrollIntoViewIfNeeded();
@@ -327,6 +366,25 @@ try {
   await tool("post_update", { project: "taskflow", message: "SSE live update probe 42" });
   await page.waitForFunction(() => document.body.innerText.includes("SSE live update probe 42"), null, { timeout: 8000 });
   R.sse = { latencyMs: Date.now() - t0 };
+
+  // flow 7 · Connect agents page: harness catalog covers every named IDE, searchable, with real snippets
+  await page.goto(`${base}/app/#/connect`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".harness-chip", { timeout: 10000 });
+  const harnessCount = await page.locator(".harness-chip").count();
+  const chipNames = await page.locator(".harness-chip").allInnerTexts();
+  const requiredHarnesses = ["Google Antigravity", "Qoder", "Devin CLI", "Command Code", "Claude Code", "OpenCode", "Kilo Code", "Zed", "Hermes Agent", "Cursor", "Windsurf", "Cline", "Roo Code", "Continue", "GitHub Copilot (VS Code)", "Kiro (AWS)", "Trae", "Amp", "Goose (Block)", "Crush (Charm)", "Factory Droid", "Warp", "JetBrains Junie"];
+  const missingHarnesses = requiredHarnesses.filter((n) => !chipNames.includes(n));
+  if (harnessCount < 25 || missingHarnesses.length > 0) fail(`harness catalog incomplete (${harnessCount}): missing ${missingHarnesses.join(", ")}`);
+  await page.locator(".harness-chip", { hasText: "Qoder" }).click();
+  await page.waitForFunction(() => document.querySelector(".harness-detail h3")?.textContent === "Qoder", null, { timeout: 5000 });
+  const qoderCode = await page.locator(".harness-detail .copy-frame code").first().innerText();
+  if (!qoderCode.includes("command-center-agent-mcp")) fail("Qoder snippet missing stdio command");
+  await page.locator(".harness-detail .copy-frame code").nth(1).waitFor({ timeout: 3000 });
+  await page.locator(".harness-search").fill("hermes");
+  await page.waitForFunction(() => document.querySelectorAll(".harness-chip").length === 1, null, { timeout: 5000 });
+  await page.locator(".harness-chip", { hasText: "Hermes Agent" }).click();
+  await page.waitForFunction(() => document.querySelector(".harness-detail")?.textContent?.includes(".hermes/config.yaml"), null, { timeout: 5000 });
+  R.harnesses = { count: harnessCount, required: requiredHarnesses.length, qoderSnippet: true, searchFilters: true };
 
   // The missing-file check is an expected 409; anything else is a real problem.
   const unexpectedConsole = consoleErrors.filter((t) => !/409|Failed to load resource/i.test(t));

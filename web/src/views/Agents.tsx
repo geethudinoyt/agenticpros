@@ -93,13 +93,13 @@ export function AgentsView({
           }
         />
         <Kpi
-          label="Idle / waiting"
+          label="Connected / waiting"
           value={String(idleOrWaiting)}
-          sub="registered but not actively working"
+          sub="MCP open, between tracked steps"
           icon={<IconLayers size={16} />}
           visual={
             <div className="kpi-chips">
-              <span className="kpi-chip">{summary.idle} idle</span>
+              <span className="kpi-chip">{summary.idle} connected</span>
               <span className="kpi-chip">{summary.waiting} waiting</span>
             </div>
           }

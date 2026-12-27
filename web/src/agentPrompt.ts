@@ -1,3 +1,5 @@
+import { harnessPromptLines } from "./harnesses.ts";
+
 export interface AgentPromptProject {
   slug: string;
   name: string;
@@ -38,55 +40,22 @@ export function buildAgentSetupPrompt(opts: AgentPromptOptions): string {
           })
           .join("\n");
 
-  const opencodeConfig = JSON.stringify(
-    {
-      $schema: "https://opencode.ai/config.json",
-      mcp: {
-        "command-center": {
-          type: "remote",
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${token}` },
-          enabled: true,
-        },
-      },
-    },
+  const harnessLines = harnessPromptLines();
+  const mcpServersGeneric = JSON.stringify(
+    { mcpServers: { "command-center": { command: "npx", args: ["-y", "command-center-agent-mcp"] } } },
     null,
     2,
   );
-
-  const localOpencodeConfig = JSON.stringify(
-    {
-      mcp: {
-        "command-center": {
-          type: "local",
-          command: ["npx", "-y", "command-center-agent-mcp"],
-          enabled: true,
-        },
-      },
-    },
+  const remoteStandard = JSON.stringify(
+    { mcpServers: { "command-center": { url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } } },
     null,
     2,
   );
-
-  const genericConfig = JSON.stringify(
-    {
-      mcpServers: {
-        "command-center": {
-          type: "http",
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      },
-    },
+  const remoteOpenCode = JSON.stringify(
+    { mcp: { "command-center": { type: "remote", url: mcpUrl, headers: { Authorization: `Bearer ${token}` }, enabled: true } } },
     null,
     2,
   );
-
-  const indent = (text: string, spaces: number) =>
-    text
-      .split("\n")
-      .map((line) => `${" ".repeat(spaces)}${line}`)
-      .join("\n");
 
   return `# Command Center — connect yourself and start tracking
 
@@ -103,32 +72,23 @@ ${projectLines}
 Keep the token private: put it in your user-level agent/MCP config or an environment variable. Never commit it to a repository or print it in logs.
 
 ## Step 1 — Register the MCP server in yourself (persistent setup)
-Preferred — install the local stdio MCP package "command-center-agent-mcp" if npx can fetch it (or it is already installed). It starts the local engine when needed, reads this machine's token itself, registers and heartbeats your session automatically, attaches task context, and ends the session when you exit:
+Preferred route for every harness: add the local stdio MCP package **command-center-agent-mcp** (published on npm). It starts the local engine on demand, reads this machine's token itself, registers and heartbeats your session, follows your task, pauses on rate limits and ends the session when you exit. Generic command: \`npx -y command-center-agent-mcp\` (on Windows, if npx is not resolved directly use command \`cmd\` with args \`["/c", "npx", "-y", "command-center-agent-mcp"]\`).
 
-- Claude Code (one command):
-    claude mcp add command-center -- npx -y command-center-agent-mcp
+How to add it in your harness — find the one that matches you and use user/global scope so nothing is committed into the repo:
+${harnessLines.join("\n")}
 
-On Windows, if npx is not resolved directly, prefix it: claude mcp add command-center -- cmd /c npx -y command-center-agent-mcp
+If your harness is not in this list, use the same stdio command with whatever MCP config format your client supports (add a server named "command-center"). The generic JSON shape is:
+${mcpServersGeneric}
 
-- OpenCode — merge the mcp block into opencode.json:
-${indent(localOpencodeConfig, 4)}
+Alternative — remote Streamable HTTP MCP (no install; the local engine must already be running): endpoint ${mcpUrl} with header "Authorization: Bearer ${token}". Examples:
+- Claude Code: claude mcp add --scope user --transport http command-center "${mcpUrl}" --header "Authorization: Bearer ${token}"
+- OpenCode (opencode.json):
+${remoteOpenCode}
+- Standard JSON clients (Cursor, Windsurf, Cline, Roo, Kiro, Devin, Devin-style mcpServers; Windsurf/Antigravity use "serverUrl" instead of "url"):
+${remoteStandard}
+- Gemini CLI / Qwen Code use "httpUrl" instead of "url" in mcpServers.
 
-- From a local checkout before the package is published, use the built file instead:
-    node /absolute/path/to/command-center/dist/mcp.mjs
-  (Claude Code: claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs)
-
-Alternative — register the remote Streamable HTTP MCP server below; it needs no install and works right now. Use it if Step 1 above fails (for example the package is not published yet):
-
-- Claude Code (run once):
-    claude mcp add --transport http command-center "${mcpUrl}" --header "Authorization: Bearer ${token}"
-
-- OpenCode — merge the mcp block into opencode.json:
-${indent(opencodeConfig, 4)}
-
-- Generic HTTP MCP config (adapt the key names to your client):
-${indent(genericConfig, 4)}
-
-If your harness uses another format, adapt the same fields. Prefer user-level config (or an environment variable for the token) so it is not committed with the project. If new MCP servers only load after a restart, do not stop here: finish this session using Step 2, and tell the user the native MCP tools will be available from the next session.
+If your harness only loads new MCP servers after a restart, do not stop here: finish this session using Step 2, and tell the user the native MCP tools will be available from the next session. Before relying on the native tools, confirm tools/list shows the 20 Command Center tools.
 
 ## Step 2 — Call the tools right now (works in every agent that can make HTTP calls)
 Even without MCP support you can use every tool. The endpoint is plain JSON-RPC 2.0 over HTTP POST. Example with curl (use Node fetch, Python urllib/requests or any HTTP client if curl is missing):
@@ -155,7 +115,7 @@ The tool's answer is a JSON string inside result.content[0].text; result.isError
 
 ## Step 4 — Coordinate with parallel sessions
 1. Right after choosing the project and task, call register_session with agent (e.g. "Claude Code / <model>") and the project slug; add taskId when known. Keep the returned sessionId.
-2. Call heartbeat_session whenever you start a task, switch tasks, resume, or finish a meaningful step — and at least every few minutes while working (status "working", taskId, note). Call end_session with a short summary when you stop.
+2. Call heartbeat_session whenever you start a task, switch tasks, resume, or finish a meaningful step — and at least every few minutes while working (status "working", taskId, note), including while you run long shell commands, builds or tests. The dashboard shows a connected session with no recent tool calls as "Connected"; only your heartbeats keep it "Working". Call end_session with a short summary when you stop.
 3. Call list_sessions at the start to see what other agents are doing across projects (the get_project result also lists active sessions). Prefer tasks nobody else is working on and never overwrite another session's work in progress.
 4. If an API rate limit or usage quota pauses you (for example a 5-hour or 24-hour window), call report_rate_limit with your sessionId, resetAt (ISO 8601 time when the limit renews, if known) or retryAfterMinutes, window (e.g. "5-hour window"), and a short message. Then stop cleanly. When you resume, call heartbeat_session with status "working" so the dashboard clears the paused notice.
 5. Sessions, rate limits and reset times are shown to the user on the Agents page and as pause notices across the dashboard. Report them accurately — do not invent reset times.

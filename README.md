@@ -71,7 +71,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.2.0)
+# from npm (published as command-center-agent-mcp@0.3.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -135,16 +135,17 @@ Security details:
 | **Connect home** (no engine / no token) | Branded landing: one command to start the local engine (copy button), live probe status ("Waiting for local engine…"), auto-connects when it appears, feature highlights, and a collapsed token form for self-hosted/cloud engines. |
 | **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 **visual KPIs** (projects with status stack, claimed progress sparkline, verified bar, attention chips, live-session avatars), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, **project cards with a progress ring, per-goal mini bars, trend sparkline and claimed/verified split**, "Agents now" live sessions with agent avatars, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
 | **Progresses** | Overall weighted ring + bar plus a card per project sorted active → planning → complete: project ring, large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
-| **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, idle/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. Also explains the five session tools. |
-| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, **task-mix bar chart** with hover details, activity timeline, Export plan JSON. |
+| **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, connected/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. An open agent whose MCP is reachable but has not called a Command Center tool recently is shown as **Connected** (not "Idle"), and turns **Working** again on the next tool call or heartbeat. Also explains the five session tools. |
+| **Project** | Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
 | **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
 | **Activity** | Cross-project event table (time, type, project, detail, actor), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
-| **Connect agents** | One-paste setup prompt + manual setup: endpoint/token, task prompt per project, harness tabs (Claude Code, OpenCode, any remote MCP, local stdio bridge), loop steps, enforced rules, **20 tools**. |
+| **Connect agents** | One-paste setup prompt + **harness picker for 30 agents and IDEs** (search + grouped chips): Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, Augment Code, Warp, Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI), generic stdio and remote HTTP. Each harness shows where its config lives, how to add the server, a stdio wrapper snippet (and remote HTTP where supported), notes/per-version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **20 tools**. |
 | **Top bar / sidebar** | **Live** connection chip, **Jump to… command palette (`Ctrl K`)** for views, projects, tasks and actions, project **and task** search in the sidebar (debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, "N waiting for you". **No profile/avatar.** |
+| **First visit** | With no agents connected yet, opening the dashboard shows a **"Connect your first AI agent"** modal: copy the one-paste setup prompt (works for any agent/IDE), jump to per-harness setup, or dismiss. Dismissal is remembered per browser; the top-bar **Copy agent prompt** chip and Overview hand-off strip stay available. |
 
 Motion is deliberate: view/card enter transitions, chart line draw-in, bars growing from the baseline, animated rate-limit pulse, status-dot pulse, working equalizer, hover tooltips on every chart and bar (line chart, activity bars, task-mix bars, segmented progress bars), and a `prefers-reduced-motion` opt-out. No decorative noise. Agent avatars are deterministic gradient initials derived from the agent name (no uploaded images, no accounts).
 
-More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png`
+More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png` · `docs/welcome.png`
 
 ---
 
@@ -337,12 +338,13 @@ web/src/
   hooks.ts     useContainerWidth (chart sizing), useLiveTick (SSE revision subscription)
   ErrorBoundary.tsx  recoverable crash screen instead of a blank page
   CommandPalette.tsx  Ctrl K palette: views, projects, task search (/api/search) and quick actions
+  harnesses.ts  verified MCP setup catalog for 30 agents/IDEs (where, how, stdio snippet, remote snippet, notes, docs link)
   visuals.tsx  AgentAvatar (gradient initials + status dot), Sparkline, MiniStack, ClaimBar, Equalizer, seriesFromHistory
   views.tsx    barrel re-exporting the page modules below
   views/       shared.tsx, Overview.tsx (visual KPIs + project cards with ring/goal bars/sparkline),
-               Project.tsx (List/Board toggle), TaskBoard.tsx (Kanban columns + Mark verified),
-               Progresses.tsx (project/goal rings), Agents.tsx (avatar cards + reset countdown),
-               Inbox.tsx, Activity.tsx, Connect.tsx, ConnectHome.tsx, States.tsx
+               Project.tsx (List/Board toggle + Task mix click-to-filter), TaskBoard.tsx (Kanban columns + Mark verified),
+               Progresses.tsx (project/goal rings), Agents.tsx (avatar cards + reset countdown + Connected status),
+               Inbox.tsx, Activity.tsx, Connect.tsx (30-harness picker), ConnectHome.tsx, States.tsx
   charts.tsx   CompletionChart (hover), Ring, StatusBars (hover), ActivityBars (hover), SegmentedProgress (hover)
   ui.tsx       cards, decision cards, task rows, goal card with ring, edit-project modal, copy blocks
   agentPrompt.ts  universal one-paste setup prompt
@@ -359,9 +361,10 @@ tests/            17 unit/integration tests: progress, full loop, create_project
                   prompt↔tool contract, stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
                   phone.e2e.mjs (pair, manifest/icons, approval from phone → wait_for_decision, 100% alert),
-                  desktop.e2e.mjs (range selector, KPI/project visuals, Ctrl K command palette, task search,
-                  cancel task, activity filter, edit project, List↔Board toggle, evidence pass for
-                  file/commit + 409 failure, delete project, SSE live refresh), run-all.mjs
+                  desktop.e2e.mjs (first-visit setup modal, range selector, KPI/project visuals, Ctrl K command palette,
+                  task search, cancel task, activity filter, edit project, List↔Board toggle, Task mix
+                  click-to-filter for To do, evidence pass for file/commit + 409 failure, delete project,
+                  SSE live refresh, Connect-page harness catalog: 30 chips, Qoder snippet, Hermes search), run-all.mjs
 .github/workflows/ci.yml  build + typecheck + unit tests + browser e2e (installs Playwright Chromium) on Node 24
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
@@ -369,11 +372,11 @@ docs/             screenshots
 
 ## Known limitations
 
-- **Self-reported sessions & rate limits.** The engine trusts what agents send via `register_session` / `heartbeat_session` / `report_rate_limit`; it cannot read provider quota counters. Stale sessions (>5 min without heartbeat) are flagged.
+- **Self-reported sessions & rate limits.** The engine trusts what agents send via `register_session` / `heartbeat_session` / `report_rate_limit`; it cannot read provider quota counters. Stale sessions (>5 min without heartbeat) are flagged. **Working vs Connected** reflects Command Center tool activity and heartbeats, not OS process inspection: the stdio wrapper heartbeats every 25 s and only switches to "Connected" after 10 minutes with no Command Center tool call (agent instructions also tell agents to heartbeat while running long commands/builds/tests). An agent that is busy for a long time without touching any Command Center tool or sending a heartbeat shows as Connected until its next call; it is never shown as stopped while the MCP connection is alive.
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
 - **Phone alerts need the page open.** Plain-HTTP LAN pages cannot use Web Push, so the phone shows alerts (chime, vibration, banner, system notification when granted) only while the paired page is open. Phone pairings live in engine memory and are lost when the engine restarts.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.2.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.3.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 20 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.

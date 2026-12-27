@@ -120,7 +120,7 @@ async function copyText(text: string): Promise<boolean> {
 
 export const SESSION_STATUS_LABEL: Record<string, string> = {
   working: "Working",
-  idle: "Idle",
+  idle: "Connected",
   waiting: "Waiting",
   rate_limited: "Rate limited",
   stopped: "Ended",

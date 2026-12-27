@@ -79,7 +79,7 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; background: #5b6270; }
   .dot.working { background: var(--green); }
   .dot.rate_limited { background: var(--amber); }
-  .dot.idle { background: #7d848f; }
+  .dot.idle { background: #7fa3d9; }
   .dot.waiting { background: #b9adf5; }
   .agent-row .who { font-size: 12.5px; font-weight: 550; color: #dfe3e9; }
   .agent-row .what { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
@@ -309,7 +309,7 @@
 
     if (s.sessions.length) {
       html += '<div class="card"><h2>Agents on this engine</h2>' + s.sessions.map(function (a) {
-        var what = a.status === "rate_limited" ? "Paused by rate limit" : (a.taskTitle ? (a.goalTitle ? a.goalTitle + " › " : "") + a.taskTitle : a.status);
+        var what = a.status === "rate_limited" ? "Paused by rate limit" : (a.taskTitle ? (a.goalTitle ? a.goalTitle + " › " : "") + a.taskTitle : (a.status === "idle" ? "Connected · between steps" : a.status));
         return '<div class="agent-row"><span class="dot ' + esc(a.status) + '"></span><div><div class="who">' + esc(a.agent) + '</div><div class="what">' + esc(a.projectName || "No project") + (a.isStale ? " · check-in stale" : "") + ' · ' + esc(what) + '</div></div><time>' + timeAgo(a.lastSeenAt) + '</time></div>';
       }).join("") + '</div>';
     }
