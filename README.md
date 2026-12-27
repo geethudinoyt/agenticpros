@@ -9,6 +9,7 @@ The **website is only a viewer**: the Vercel-hosted dashboard finds a small **lo
 - **Progresses** — one page with a weighted progress bar for every project and every goal; hover any bar for exact claimed / verified / remaining points.
 - **Agents** — every live MCP session, what it is working on, when it last checked in, and any **rate-limit pause** with reset time and quota window.
 - **Phone companion** — pair an Android phone from the dashboard and get the same live view, **approve agent requests from the phone** (the waiting agent continues immediately), **send prompts to your agents** (all / project / session, with quick-reply chips and a reply thread), and get chime/vibrate/banner alerts when an agent needs you or a project reaches 100% — plus real **system notifications and closed-tab Web Push** over HTTPS.
+- **Android app (optional, fully local)** — a 46 KB native companion (`android/`, Java, zero third-party deps) that pairs with the same engine and keeps a quiet **foreground service** watching it every 3 s, so **native notifications arrive with the app in the background or closed**: approvals with **Approve / Deny actions right on the notification**, agent replies, acks, 100% projects, rate limits and stalled agents. WebView renders the same phone page with an in-app Android control card (pause / resume watching, notification permission, unpair), handles `commandcenter://pair?...` deep links, and shows a branded offline screen with Retry when the laptop is asleep.
 - **The rest** — Overview with delivery trend chart, Projects, Needs input inbox, Activity table, and the **one-paste agent setup prompt**.
 
 ```
@@ -71,7 +72,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.7.0)
+# from npm (published as command-center-agent-mcp@0.8.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -145,7 +146,7 @@ Security details:
 
 Motion is deliberate: view/card enter transitions, chart line draw-in, bars growing from the baseline, animated rate-limit pulse, status-dot pulse, working equalizer, hover tooltips on every chart and bar (line chart, activity bars, task-mix bars, segmented progress bars), and a `prefers-reduced-motion` opt-out. No decorative noise. Agent avatars are deterministic gradient initials derived from the agent name (no uploaded images, no accounts).
 
-More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png` · `docs/welcome.png`
+More screenshots: `docs/progresses.png` · `docs/agents.png` · `docs/project.png` · `docs/setup.png` · `docs/local-engine.png` · `docs/connect.png` · `docs/phone.png` · `docs/welcome.png` · `docs/android.png` · `docs/android-pair.png`
 
 ---
 
@@ -204,7 +205,7 @@ Click **Pair phone** in the dashboard top bar. The modal shows a **QR code** plu
 - **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. There is a **Send test alert** button, and the browser tab title shows the unread count while the tab is in the background.
 - **System notifications with an explicit permission + test**: on HTTPS or `localhost` the page registers `/phone-sw.js`, shows a **“System notifications are off — tap Enable system notifications…”** status and a **🔔 Enable system notifications** button (and the same permission request runs inside **Enable alerts**). The browser asks once and remembers the choice; once granted, the status changes to **“System notifications: on”** and a **“System notifications are activated”** test notification is sent immediately. If the permission is blocked, the status explains how to re-enable it. If the page is opened over plain Wi-Fi HTTP (insecure context) the status explains that system notifications need HTTPS/localhost and that sound + vibration + banners are still active. Over HTTPS, granting permission also subscribes this phone to **Web Push** for closed-tab alerts (next section).
 - **Doom-scroll safe (background keep-alive)**: once alerts are on, the page plays a looping *inaudible* audio buffer so Chrome keeps the tab "audible" and does not freeze/throttle it — switch to Instagram or any other app and alerts still chime and the live view keeps updating, as long as the tab stays open. On plain Wi-Fi HTTP this runs entirely on your laptop's engine and the phone's browser; over HTTPS, background Web Push (next bullet) takes over when the tab is closed.
-- **Background push — alerts with the tab closed (HTTPS only)**: on an HTTPS page the phone registers the service worker, asks for notification permission once, and subscribes with the engine's **VAPID** key (`GET /api/phone/push/key` → `POST /api/phone/push/subscribe`). Keys and subscriptions are plain JSON files next to the engine database (`data/vapid-keys.json`, `data/push-subscriptions.json`). Every 4 s the engine compares workspace state and sends an encrypted **Web Push** through the phone browser's push relay when: an approval request arrives, a rate limit is reported, a project reaches 100%, an agent replies (**`reply_message`**), an agent acknowledges a prompt, or a working/waiting agent stops checking in for 5+ minutes. `/phone-sw.js` shows the system notification even when the tab is closed or the phone is locked; tapping it opens/focuses the phone page. The page shows **Background push: on** and a **Send push test** button. Browsers require HTTPS/localhost for service workers and push, so this is disabled on plain LAN HTTP (use the Tailscale/HTTPS links above). The push relay only sees an encrypted payload addressed to this phone; no account is needed.
+- **Background push — alerts with the tab closed (HTTPS only)**: on an HTTPS page the phone registers the service worker, asks for notification permission once, and subscribes with the engine's **VAPID** key (`GET /api/phone/push/key` → `POST /api/phone/push/subscribe`). Keys and subscriptions are plain JSON files next to the engine database (`data/vapid-keys.json`, `data/push-subscriptions.json`). Every 4 s the engine compares workspace state and sends an encrypted **Web Push** through the phone browser's push relay when: an approval request arrives, a rate limit is reported, a project reaches 100%, an agent replies (**`reply_message`**), an agent acknowledges a prompt, or a working/waiting agent stops checking in for 5+ minutes. `/phone-sw.js` shows the system notification even when the tab is closed or the phone is locked; tapping it opens/focuses the phone page. The page shows **Background push: on** and a **Send push test** button. Browsers require HTTPS/localhost for service workers and push, so this is disabled on plain LAN HTTP (use the Tailscale/HTTPS links above). The push relay only sees an encrypted payload addressed to this phone; no account is needed. Verified end-to-end against Chrome's real FCM push service: the subscription was stored, a test push was delivered to the service worker with the page closed, and a new approval from the background monitor arrived as a system notification.
 - **Add to Home Screen**: the phone page ships a web manifest (`/phone.webmanifest`), icons (192/512 + maskable) and an Apple touch icon, plus an **Install app** button that appears when the browser offers installation. Over plain LAN HTTP Chrome adds a home-screen shortcut with the same icon.
 - **Private & local**: the phone page (`web/public/phone.html`, served at `/phone` by the engine) talks only to the engine on your computer over your Wi-Fi. Vercel never sees your phone or your data. Web Push delivery uses the phone browser's push relay (FCM for Chrome) only to wake the phone; the payload is end-to-end encrypted to the phone's key and keys/subscriptions stay on your machine. Pairing tokens live in engine memory (a restart un-pairs phones; create a new code).
 - **Locked down**: `/api/local-session` (which hands out the workspace token) now answers only loopback connections — a request arriving over the LAN address gets `403`. Phone endpoints require the phone token (`x-phone-token`) issued by the one-time pairing code.
@@ -217,6 +218,46 @@ The engine is still the only server — but you can reach it from outside your h
 2. **HTTPS tunnel / reverse proxy:** run any tunnel you control (`cloudflared tunnel --url http://127.0.0.1:8787`, ngrok, Caddy with a local cert …) and start the engine with `PUBLIC_URL=https://your-tunnel-host`. The QR and links then use that HTTPS origin — which also gives you a **secure context**, so the service worker registers and **real system notifications** work on the phone. Once the page is on HTTPS, the phone also offers **Enable background push (closed-tab alerts)** — subscribe, then tap **Send push test** to confirm alerts arrive with the tab closed.
 
 `POST /api/phone/pair` now returns `{ urls (best first: public → Tailscale → LAN), lanUrls, tailscaleUrls, publicUrls, publicUrl, ips, tailscaleIps }`; the modal shows each group separately and only shows the “Away from the laptop?” hint when no remote link exists yet. The `/api/phone/*` routes already allow cross-origin calls, and the SSE stream works through both Tailscale and an HTTPS tunnel. When you are away, the same phone page gives you live view + approvals + **sending prompts to your agents** — the agents keep working on your laptop; the phone is just the remote control.
+
+---
+
+## Android app (optional — closed-app alerts without any cloud)
+
+![Android app](docs/android.png)
+
+The browser phone page needs the tab open on plain Wi-Fi HTTP. The native app is the fully local answer: it runs a **foreground service** (`specialUse`) that polls your engine every 3 seconds and posts real Android notifications — no FCM, no Web Push relay, no account, no cloud. A quiet ongoing notification ("Watching <workspace> · 45% · 2 waiting · 3 agents") keeps the service alive; alerts use a separate high-importance channel with vibration and lock-screen visibility.
+
+**What it does**
+
+- **Pair in seconds**: open **Pair phone** in the dashboard, install the APK from the GitHub release (`v0.8.0` → `CommandCenter-android-0.8.0.apk`), then tap the Android app deep link (`commandcenter://pair?base=...&code=...`) or enter the engine URL + 6-character code. On an emulator use `http://10.0.2.2:8787` (or `adb reverse tcp:8787 tcp:8787` and `http://127.0.0.1:8787`).
+- **Same phone page, native shell**: the app renders `/phone` in a hardened WebView (same-origin navigation only, external links open the browser) and reads the phone token from private app prefs through a small JS bridge (`CCNative`) instead of browser storage. A native **Android app 0.8.0** card inside the page shows background watching status and has **Pause watching / Resume watching**, **Enable notifications** and **Unpair app** (two-tap confirm).
+- **Native alert types** — compared against a persisted snapshot every 3 s, so nothing is replayed after a restart:
+  - agent needs your input (permission requests show **Approve** and **Deny** actions directly on the notification — tapping one resolves the decision via the engine and the waiting agent continues; questions open the app),
+  - agent replied (`reply_message` thread note), agent acknowledged your prompt (with its note),
+  - project reached 100%,
+  - agent paused by rate limit (with the agent's message),
+  - working/waiting agent stopped checking in for 5+ minutes.
+- **Background & closed**: tested with the app sent to the home screen; the foreground service keeps polling and notifications arrive. Battery-optimisation whitelisting is recommended on aggressive OEM skins. Android may restart the service (`START_STICKY`); the snapshot is persisted so transitions are not duplicated or lost.
+- **Permission + offline + expiry handling**: Android 13+ notification permission is requested once (and re-requested from the card if denied); a branded **"Can't reach your engine"** page with Retry appears when the laptop is asleep/offline, and the service shows "Reconnecting to engine…" in its ongoing notification. If the engine restarts (phone tokens are in-memory), the service posts a **"Pairing expired"** notification whose tap opens the native pair screen ready for a fresh code.
+- **Security**: the token is only sent to the engine URL you paired with; cleartext HTTP is allowed for local/Tailscale engines (use `PUBLIC_URL` HTTPS if you tunnel); WebView file/content access is disabled, safe browsing enabled, JS bridge limited to `CCNative` methods (no token logging).
+
+![Android pair screen](docs/android-pair.png)
+
+**Build from source** (JDK 17+, Android SDK platform 35 + build-tools):
+
+```bash
+cd android
+./gradlew assembleRelease        # Windows: gradlew.bat assembleRelease
+# → android/app/build/outputs/apk/release/app-release.apk
+```
+
+Release builds use a local key when `android/keystore.properties` exists (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; both the keystore and properties file are gitignored) and otherwise fall back to the debug key, so a fresh checkout still produces an installable APK. `gradlew assembleDebug` also works. The app is pure Android framework Java (~1,300 lines, no AndroidX/Material dependencies), minSdk 26, targetSdk 35.
+
+**Verified on an Android 14 emulator**: `tests/e2e/android.e2e.mjs` installs the release APK, pairs via deep link through `adb reverse`, checks the foreground service, then with the app in the background triggers all six alert types and asserts each notification (including `actions=2` on the permission notification), unpairs through the page UI and checks the service stops, restarts the engine to verify the "Pairing expired" notification, and opens the repair screen. The foreground-service type was also smoke-tested on the Android 15 emulator. Run it locally with:
+
+```bash
+ANDROID_SERIAL=emulator-5554 node tests/e2e/android.e2e.mjs   # optional; needs a booted emulator/device
+```
 
 ---
 
@@ -382,7 +423,7 @@ src/
   push-monitor.ts  background diff of phone-visible state → push on approval, rate limit, 100%, reply, ack, stale agent (seeds silently)
   core/ops/messages.ts  user prompts for agents: send/queue, per-agent inbox (repeat until acked), long-poll wait, thread replies, ack + activity events
 web/src/
-  App.tsx      shell, sidebar (project + task search), top bar (Live chip, Jump to palette, Pair phone, Copy prompt),
+  App.tsx      shell, sidebar (project + task search), top bar (Live chip, Jump to palette, Pair phone, Copy prompt), Pair phone modal also exposes the Android deep link (commandcenter://pair?base=…&code=…) + APK note.
                routing, polling + SSE live tick
   hooks.ts     useContainerWidth (chart sizing), useLiveTick (SSE revision subscription)
   ErrorBoundary.tsx  recoverable crash screen instead of a blank page
@@ -402,9 +443,16 @@ web/src/
   styles.css   design system + animations
 
 Overview API note: each project summary also carries `goals` (per-goal percent/verified/taskCount) and `trend` (16-point claimed/verified sparkline resampled from snapshots since project creation), computed in `src/core/ops/overview.ts` + `historyToTrend`.
-web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts, prompt composer + quick chips + reply threads, Web Push controls, QR auto-pair, background keep-alive)
+web/public/phone.html  self-contained phone companion page (pair, live view, approvals, alerts, prompt composer + quick chips + reply threads, Web Push controls, QR auto-pair, background keep-alive, optional Android native bar via window.CCNative)
 web/public/phone-sw.js  service worker: Web Push display, notification click → phone page, service-worker ready on HTTPS/localhost
 web/public/phone.webmanifest + phone-icon-*.png  Add to Home Screen manifest and icons
+android/         native Android app (pure framework Java, Gradle wrapper, minSdk 26 / target 35):
+  app/src/main/java/dev/agenticpros/commandcenter/  MainActivity.java (pair screen, WebView phone shell,
+                 CCNative JS bridge, commandcenter://pair + /phone deep links, permission + offline + repair flows),
+                 WatchService.java (foreground specialUse polling service, persisted snapshot diffing, native
+                 cc_alerts notifications with Approve/Deny actions, cc_watch ongoing card, pairing-expired flow)
+  app/src/main/res/  dark pair layout, drawables, adaptive launcher icon, network security config
+  app/build.gradle + build.gradle + settings.gradle + gradlew(.bat) + gradle/wrapper/  release build (local key via gitignored keystore.properties, debug-key fallback)
 scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when present)
 tests/            21 unit/integration tests: progress, full loop, create_project, overview/history,
                   sessions/rate limits, local-session origins, migrations (0001-0005), dependencies,
@@ -425,7 +473,7 @@ tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2
                   edit project, Copy task prompt handoff, Project prompt composer → agent inbox → reply thread + ack shown,
                   List↔Board toggle, Task mix click-to-filter, evidence pass for file/commit + 409 failure, delete project,
                   SSE live refresh, stale-agent health banner + recovery, pin/unpin project across reload, Connect-page
-                  83-client catalog, companion CLI status/prompt/messages/spawn/doctor), run-all.mjs
+                  83-client catalog, companion CLI status/prompt/messages/spawn/doctor), run-all.mjs; android.e2e.mjs (optional Android emulator/device e2e: install release APK, deep-link pair, foreground service, background native notifications for all six alert types with Approve/Deny actions, UI unpair, pairing-expired repair flow)
 Source: https://github.com/geethudinoyt/agenticpros
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
@@ -435,9 +483,9 @@ docs/             screenshots
 
 - **Self-reported sessions & rate limits.** The engine trusts what agents send via `register_session` / `heartbeat_session` / `report_rate_limit`; it cannot read provider quota counters. Stale sessions (>5 min without heartbeat) are flagged. **Working vs Connected** reflects Command Center tool activity and heartbeats, not OS process inspection: the stdio wrapper heartbeats every 25 s and only switches to "Connected" after 10 minutes with no Command Center tool call (agent instructions also tell agents to heartbeat while running long commands/builds/tests). An agent that is busy for a long time without touching any Command Center tool or sending a heartbeat shows as Connected until its next call; it is never shown as stopped while the MCP connection is alive.
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
-- **Phone alerts while you use other apps — and their limits.** With alerts enabled, the phone page keeps a looping *inaudible* audio buffer playing so Chrome treats the tab as audible and keeps it alive in the background; chimes, vibration and live updates keep working while you switch to Instagram or other apps, as long as the tab stays open. On **HTTPS/localhost**, granting notification permission also subscribes the phone to **Web Push**: alerts then arrive even when the tab is closed or the phone is locked (approval, rate limit, 100% completion, agent reply, agent ack, stale working agent). This requires an HTTPS link (PUBLIC_URL tunnel or HTTPS reverse proxy) because browsers do not allow service workers or push on plain LAN HTTP. On plain HTTP, closing the tab or a browser that aggressively kills background tabs stops alerts. Web Push delivery uses the phone browser's push relay (FCM for Chrome) only to wake the phone; the payload is end-to-end encrypted to the phone's key, no account is needed, and VAPID keys + subscriptions stay in `data/` next to the engine database. A native Android app (foreground service) is still the only way to guarantee closed-app alerts without a push relay and is not built yet. There are **Send test alert** and **Send push test** buttons to verify delivery. Phone pairings live in engine memory and are lost when the engine restarts (push subscriptions persist in `data/push-subscriptions.json`; re-pair and the page re-subscribes on permission).
+- **Phone alerts while you use other apps — and their limits.** Three delivery paths, all local to your engine: (1) **browser tab open** — alerts enabled on `/phone` keep a silent audio loop alive so Chrome does not freeze the tab; chimes, vibration, in-page banners and SSE updates keep working while you use other apps, on plain Wi-Fi HTTP too; (2) **browser closed, HTTPS page** — grant notifications on an HTTPS/localhost page and the page subscribes to **Web Push** using the engine's VAPID key; the engine background monitor pushes approvals, replies, acks, 100% projects, rate limits and stale agents through the browser's push relay (FCM for Chrome), end-to-end encrypted to the phone; no account is needed; the browser must be allowed to run in the background by the OS; (3) **native Android app** — a foreground `specialUse` service polls the engine every 3 s over Wi-Fi/Tailscale/HTTPS and posts native notifications with Approve/Deny actions; it works with the app in the background or removed from recents, needs no push relay, and stores VAPID/push state only when Web Push is used. Plain Wi-Fi HTTP in a browser still cannot notify once the tab is closed. Send test alert / Send push test verify browser delivery; the Android e2e verifies the native path. Phone pairings live in engine memory and are lost when the engine restarts (push subscriptions persist in `data/push-subscriptions.json`; the Android app posts a Pairing expired notification and re-pairs with a fresh code). OEM battery managers may still stop background work unless the app is exempted.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.7.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 24 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.8.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 24 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.

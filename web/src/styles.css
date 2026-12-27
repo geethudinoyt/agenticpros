@@ -6597,3 +6597,36 @@ textarea.input {
   color: #f0c27e;
   background: rgba(231, 177, 92, 0.12);
 }
+
+/* ------------------------------ Android app box ---------------------------- */
+
+.pair-android {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #2b3350;
+  background: rgba(165, 180, 255, 0.06);
+}
+.pair-android-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #dfe4ff;
+}
+.pair-android-title span {
+  font-weight: 500;
+  color: #8f97a8;
+}
+.pair-android p {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #9aa1ac;
+}
+.pair-android a {
+  color: #b9c4ff;
+  font-weight: 600;
+  text-decoration: underline;
+}

@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
+android {
+    namespace 'dev.agenticpros.commandcenter'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.agenticpros.commandcenter'
+        minSdk 26
+        targetSdk 35
+        versionCode 8000
+        versionName '0.8.0'
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Use the local release key when android/keystore.properties exists; otherwise fall back
+            // to the debug key so a fresh checkout can still build an installable release APK.
+            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+// No third-party dependencies: the app is pure Android framework (WebView + foreground service),
+// so it builds offline once the Android Gradle Plugin is cached and the APK stays tiny.

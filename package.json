@@ -1,6 +1,6 @@
 {
   "name": "command-center-agent-mcp",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": false,
   "type": "module",
   "description": "Installable MCP server + local engine + dashboard for tracking goals, sessions and progress across parallel coding agents.",
@@ -42,7 +42,8 @@
     "test:e2e:desktop": "node tests/e2e/desktop.e2e.mjs",
     "typecheck": "tsc --noEmit",
     "build:bridge": "esbuild src/cli/bridge.ts --bundle --platform=node --format=esm --outfile=dist/bridge.mjs",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "test:e2e:android": "node tests/e2e/android.e2e.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.0",

@@ -1135,6 +1135,32 @@ export default function App() {
             {(pairInfo.lanUrls ?? pairInfo.urls).map((url, i) => (
               <CopyBlock key={url} label={i === 0 ? "Same Wi-Fi link (auto-fills the code)" : `Alternate LAN address ${i + 1}`} value={url} />
             ))}
+            {(() => {
+              if (!pairInfo.urls[0]) return null;
+              try {
+                const origin = new URL(pairInfo.urls[0]).origin;
+                const deepLink = `commandcenter://pair?base=${encodeURIComponent(origin)}&code=${pairInfo.code}`;
+                return (
+                  <>
+                    <div className="pair-android">
+                      <div className="pair-android-title">
+                        <IconPhone size={13} /> Android app
+                        <span>· background alerts, foreground service</span>
+                      </div>
+                      <p>
+                        Install the <b>Android APK</b> from the GitHub release, then{" "}
+                        <a href={deepLink}>open this link on your phone</a> — or copy the engine URL and enter the code
+                        above in the app. Alerts keep arriving with the app in the background or closed (quiet
+                        foreground notification; no push relay or cloud needed).
+                      </p>
+                    </div>
+                    <CopyBlock label="Android deep link (commandcenter://pair)" value={deepLink} />
+                  </>
+                );
+              } catch {
+                return null;
+              }
+            })()}
           </div>
           {!pairInfo.publicUrl && !(pairInfo.tailscaleUrls && pairInfo.tailscaleUrls.length > 0) && (
             <p className="pair-note" style={{ marginTop: 10 }}>

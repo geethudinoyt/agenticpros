@@ -107,6 +107,15 @@
   .msg-pill.delivered { color:#b3c0ff; background:rgba(165,180,255,.14); }
   .msg-pill.done { color:#7fdfb4; background:rgba(99,210,155,.14); }
   .notif-state { font-size:11px; line-height:1.5; color:#8b919c; margin:-4px 0 12px; }
+  .native-bar { border-color:#2b3350; background:linear-gradient(180deg,#141826,#101218); padding:14px 14px 12px; margin-bottom:12px; }
+  .native-head { display:flex; align-items:flex-start; gap:10px; }
+  .native-head strong { display:block; font-size:13px; color:#eef1ff; }
+  .native-sub { font-size:11.5px; line-height:1.5; color:#9aa3b5; margin-top:3px; }
+  .native-dot { flex:0 0 auto; width:9px; height:9px; border-radius:99px; margin-top:4px; background:#4b5563; box-shadow:0 0 0 3px rgba(75,85,99,.18); }
+  .native-dot.on { background:#63d29b; box-shadow:0 0 0 3px rgba(99,210,155,.18); }
+  .native-dot.warn { background:#f0c27e; box-shadow:0 0 0 3px rgba(240,194,126,.18); }
+  .native-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:11px; }
+  .native-actions .btn { flex:1 1 auto; min-width:110px; height:36px; font-size:12px; margin:0; }
   .msg-replies { margin:5px 0 2px 8px; padding-left:8px; border-left:2px solid #2b3140; display:flex; flex-direction:column; gap:4px; }
   .msg-reply { font-size:11.5px; line-height:1.45; color:#c9d4e4; }
   .msg-reply-who { display:block; font-size:9.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:#8fb8e6; margin-bottom:1px; }
@@ -127,6 +136,7 @@
       <input id="code" class="code" inputmode="text" autocomplete="off" autocapitalize="characters" placeholder="ABC123" maxlength="8" aria-label="Pairing code" />
       <button id="claimBtn" class="btn primary wide">Connect phone</button>
       <p id="pairError" class="error hidden"></p>
+      <button id="nativePairReset" class="linkbtn hidden" style="margin-top:12px">Unpair &amp; pair again in the app</button>
     </div>
     <p class="foot">No accounts · no cloud · this page talks only to the Command Center engine on your own computer.</p>
   </section>
@@ -140,6 +150,20 @@
       <div class="top-actions">
         <button id="installBtn" class="linkbtn hidden">Install app</button>
         <button id="unpair" class="linkbtn">Unpair</button>
+      </div>
+    </div>
+    <div id="nativeBar" class="card native-bar hidden">
+      <div class="native-head">
+        <span id="nativeDot" class="native-dot"></span>
+        <div>
+          <strong id="nativeTitle">Android app</strong>
+          <div id="nativeSub" class="native-sub">Background watching</div>
+        </div>
+      </div>
+      <div class="native-actions">
+        <button id="nativeNotifBtn" class="btn approve hidden">Enable notifications</button>
+        <button id="nativeWatchBtn" class="btn">Pause watching</button>
+        <button id="nativeUnpairBtn" class="btn deny">Unpair app</button>
       </div>
     </div>
     <button id="alertBtn" class="btn alert-btn">🔔 Enable alerts (sound + vibration)</button>
@@ -198,6 +222,10 @@
   var knownMsgStatus = {};
   var knownStale = {};
   var pushSubscribed = false;
+  var pushPromise = null;
+  var NATIVE = !!(window.CCNative);
+  var nativeUnpairArmed = false;
+  var nativeUnpairTimer = null;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -298,7 +326,7 @@
   }
   /* --------------------- system notifications (HTTPS/localhost) -------------- */
   function swReady() {
-    if (!("serviceWorker" in navigator) || !window.isSecureContext) return Promise.resolve(null);
+    if (NATIVE || !("serviceWorker" in navigator) || !window.isSecureContext) return Promise.resolve(null);
     return navigator.serviceWorker
       .register("/phone-sw.js")
       .then(function () { return navigator.serviceWorker.ready; })
@@ -306,6 +334,7 @@
       .catch(function () { return null; });
   }
   function notifySystem(title, body) {
+    if (NATIVE) return; // the Android foreground service posts native notifications
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     var opts = { body: body, icon: "/phone-icon-192.png", badge: "/phone-icon-192.png", tag: "command-center-" + Date.now(), renotify: true };
     if (window.isSecureContext && "serviceWorker" in navigator) {
@@ -322,7 +351,7 @@
   }
   /* ------------------- background Web Push (HTTPS only) -------------------- */
   function pushSupported() {
-    return !!(window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+    return !NATIVE && !!(window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
   }
   function urlBase64ToUint8Array(base64String) {
     var padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -351,21 +380,26 @@
     }
     show(state, true);
   }
-  async function subscribePush() {
-    if (!pushSupported() || Notification.permission !== "granted") return false;
-    swReg = await swReady();
-    if (!swReg || !swReg.pushManager) return false;
-    var sub = await swReg.pushManager.getSubscription();
-    if (!sub) {
-      var keyRes = await api("/api/phone/push/key");
-      if (!keyRes || !keyRes.publicKey) return false;
-      sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey) });
-    }
-    var payload = sub.toJSON ? sub.toJSON() : sub;
-    await api("/api/phone/push/subscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-    pushSubscribed = true;
-    updatePushUi();
-    return true;
+  function subscribePush() {
+    if (!pushSupported() || Notification.permission !== "granted") return Promise.resolve(false);
+    if (pushSubscribed) return Promise.resolve(true);
+    if (pushPromise) return pushPromise;
+    pushPromise = (async function () {
+      swReg = await swReady();
+      if (!swReg || !swReg.pushManager) return false;
+      var sub = await swReg.pushManager.getSubscription();
+      if (!sub) {
+        var keyRes = await api("/api/phone/push/key");
+        if (!keyRes || !keyRes.publicKey) return false;
+        sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey) });
+      }
+      var payload = sub.toJSON ? sub.toJSON() : sub;
+      await api("/api/phone/push/subscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      pushSubscribed = true;
+      updatePushUi();
+      return true;
+    })().finally(function () { pushPromise = null; });
+    return pushPromise;
   }
   async function enableBackgroundPush() {
     if (!pushSupported()) { updatePushUi(); return; }
@@ -388,6 +422,12 @@
   }
   function updateNotifUi() {
     var btn = $("sysNotifBtn"), state = $("notifState");
+    if (NATIVE) {
+      state.textContent = "System notifications: handled by the Android app (foreground watching).";
+      show(btn, false);
+      show(state, true);
+      return;
+    }
     var supported = "Notification" in window;
     var secure = !!window.isSecureContext;
     var perm = supported ? Notification.permission : "unsupported";
@@ -412,6 +452,7 @@
     show(state, true);
   }
   async function enableSystemNotifications() {
+    if (NATIVE) { try { CCNative.requestNotificationPermission(); } catch (e) {} updateNotifUi(); return; }
     if (!("Notification" in window) || !window.isSecureContext) { updateNotifUi(); return; }
     var perm = Notification.permission;
     if (perm === "default") {
@@ -464,7 +505,7 @@
     try { localStorage.setItem(ALERTS_KEY, "1"); } catch (e) {}
     // Ask for Notification permission right inside the user's tap (only possible on HTTPS/localhost).
     var permPromise = null;
-    if ("Notification" in window && window.isSecureContext && Notification.permission === "default") {
+    if (!NATIVE && "Notification" in window && window.isSecureContext && Notification.permission === "default") {
       try { permPromise = Notification.requestPermission(); } catch (e) { permPromise = null; }
     }
     try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") await audioCtx.resume(); } catch (e) {}
@@ -474,7 +515,7 @@
     updateAlertBtn();
     updateNotifUi();
     notify("Alerts are on", "You will be notified when an agent needs approval, hits a rate limit, or a project reaches 100%. Background keep-alive is running — switch apps freely, just keep this tab open.");
-    if ("Notification" in window && Notification.permission === "granted") {
+    if (!NATIVE && "Notification" in window && Notification.permission === "granted") {
       notifySystem("System notifications are activated", "Command Center alerts are now delivered as system notifications.");
       try { await subscribePush(); } catch (e) {}
       updatePushUi();
@@ -660,6 +701,81 @@
     renderPrompt(s);
   }
 
+  /* ------------------------- native Android app bar ------------------------- */
+  function nativeBarRefresh() {
+    if (!NATIVE || !$("nativeBar")) return;
+    var paired = true;
+    try { paired = CCNative.isPaired(); } catch (e) {}
+    if (!paired) { show($("nativeBar"), false); return; }
+    show($("nativeBar"), true);
+    var watching = false, running = false, notif = false, ver = "";
+    try {
+      watching = CCNative.isWatching();
+      running = CCNative.serviceRunning();
+      notif = CCNative.hasNotificationPermission();
+      ver = CCNative.appVersion();
+    } catch (e) {}
+    var sub = $("nativeSub"), wbtn = $("nativeWatchBtn"), nbtn = $("nativeNotifBtn"), ubtn = $("nativeUnpairBtn");
+    $("nativeTitle").textContent = "Android app" + (ver ? " " + ver : "");
+    if (!notif) {
+      sub.textContent = "Background watching needs notification permission. Tap Enable notifications, then allow.";
+      show(nbtn, true);
+      nbtn.textContent = "Enable notifications";
+      nbtn.disabled = false;
+    } else if (watching) {
+      sub.textContent = running
+        ? "Background watching is on - alerts arrive even when this app is closed (quiet ongoing notification is active)."
+        : "Starting background watching...";
+      show(nbtn, false);
+    } else {
+      sub.textContent = "Background watching is paused. Your agents are only checked while this app is open.";
+      show(nbtn, false);
+    }
+    $("nativeDot").className = "native-dot " + (!notif ? "warn" : watching && running ? "on" : "off");
+    wbtn.textContent = watching ? "Pause watching" : "Resume watching";
+    wbtn.disabled = false;
+    if (!nativeUnpairArmed) ubtn.textContent = "Unpair app";
+  }
+  window.ccNativeRefresh = nativeBarRefresh;
+
+  function nativeInit() {
+    if (!NATIVE) return;
+    show($("nativeBar"), true);
+    var resetBtn = $("nativePairReset");
+    if (resetBtn) {
+      show(resetBtn, true);
+      resetBtn.addEventListener("click", function () { try { CCNative.unpair(); } catch (e) {} });
+    }
+    $("nativeWatchBtn").addEventListener("click", function () {
+      var on = false;
+      try { on = CCNative.isWatching(); } catch (e) {}
+      $("nativeWatchBtn").disabled = true;
+      try { CCNative.setWatching(!on); } catch (e) {}
+      setTimeout(nativeBarRefresh, 500);
+    });
+    $("nativeNotifBtn").addEventListener("click", function () {
+      $("nativeNotifBtn").disabled = true;
+      try { CCNative.requestNotificationPermission(); } catch (e) {}
+      setTimeout(nativeBarRefresh, 900);
+    });
+    $("nativeUnpairBtn").addEventListener("click", function () {
+      if (!nativeUnpairArmed) {
+        nativeUnpairArmed = true;
+        $("nativeUnpairBtn").textContent = "Tap again to unpair";
+        clearTimeout(nativeUnpairTimer);
+        nativeUnpairTimer = setTimeout(function () { nativeUnpairArmed = false; nativeBarRefresh(); }, 3000);
+        return;
+      }
+      nativeUnpairArmed = false;
+      clearTimeout(nativeUnpairTimer);
+      try { CCNative.unpair(); } catch (e) {}
+    });
+    var mainFoot = document.querySelector("#main .foot");
+    if (mainFoot) mainFoot.innerHTML = "Private by design: data lives in the engine on your computer.<br/>The Android app keeps a quiet foreground connection to your engine, so alerts arrive even when this app is in the background.";
+    nativeBarRefresh();
+    setInterval(nativeBarRefresh, 4000);
+  }
+
   /* ----------------------------- polling ----------------------------- */
   function poll() {
     if (!token) return;
@@ -680,6 +796,7 @@
   function enterMain() {
     show($("pair"), false); show($("main"), true);
     initialized = false; lastState = null; knownMsgStatus = {}; stopPolling(); connectStream(); poll();
+    if (NATIVE) { nativeBarRefresh(); return; }
     if (window.isSecureContext) {
       swReady().then(function () {
         updateNotifUi();
@@ -762,8 +879,30 @@
   window.addEventListener("appinstalled", function () { installEvt = null; show($("installBtn"), false); });
   $("installBtn").addEventListener("click", function () { if (!installEvt) return; installEvt.prompt(); installEvt = null; show($("installBtn"), false); });
   $("unpair").addEventListener("click", function () {
-    stopPolling(); stopStream(); token = ""; try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
-    show($("main"), false); show($("pair"), true);
+    if (NATIVE) { try { CCNative.unpair(); return; } catch (e) {} }
+    var finishUnpair = function () {
+      stopPolling(); stopStream(); token = ""; try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+      pushSubscribed = false;
+      show($("main"), false); show($("pair"), true);
+    };
+    try {
+      if (pushSupported() && Notification.permission === "granted") {
+        // Remove the Web Push subscription too, so the engine stops sending closed-tab alerts to this browser.
+        swReady()
+          .then(function (reg) { return reg && reg.pushManager ? reg.pushManager.getSubscription() : null; })
+          .then(function (sub) {
+            if (!sub) return null;
+            var endpoint = sub.endpoint;
+            return sub.unsubscribe().then(function () {
+              return api("/api/phone/push/unsubscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint: endpoint }) }).catch(function () {});
+            });
+          })
+          .catch(function () {})
+          .then(finishUnpair, finishUnpair);
+        return;
+      }
+    } catch (e) {}
+    finishUnpair();
   });
   $("content").addEventListener("click", function (e) {
     var btn = e.target.closest("[data-act]"); if (!btn) return;
@@ -782,11 +921,19 @@
     token = localStorage.getItem(TOKEN_KEY) || "";
     alertsEnabled = localStorage.getItem(ALERTS_KEY) === "1";
   } catch (e) {}
+  if (NATIVE) {
+    // Inside the Android app the token lives in the app's private prefs (via the native bridge).
+    try {
+      var nativeToken = CCNative.getPhoneToken();
+      if (nativeToken) token = nativeToken;
+    } catch (e) {}
+  }
   updateAlertBtn();
   updateNotifUi();
   if (token && window.isSecureContext) swReady();
   var params = new URLSearchParams(location.search);
   var codeParam = params.get("code");
+  if (NATIVE) nativeInit();
   if (token) { enterMain(); }
   else {
     show($("pair"), true); show($("main"), false);

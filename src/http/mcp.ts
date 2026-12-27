@@ -23,7 +23,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: "command-center", version: "0.7.0" };
+const SERVER_INFO = { name: "command-center", version: "0.8.0" };
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",

@@ -9,3 +9,13 @@ web/.vercel/
 data/
 *.local
 .DS_Store
+
+# Android build artifacts / local signing key
+android/.gradle/
+android/local.properties
+android/keystore.properties
+android/app/build/
+android/build/
+android/*.apk
+android/**/*.apk
+

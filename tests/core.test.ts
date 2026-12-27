@@ -1140,6 +1140,10 @@ test("push service persists VAPID keys + subscriptions and prunes gone endpoints
     // Re-adding the same endpoint updates instead of duplicating.
     svc.addSubscription("ws_1", { endpoint: epA, keys: { p256dh: "p256dh-a2", auth: "auth-a2" } });
     assert.equal(svc.count(), 3);
+    // Same browser keys with a rotated endpoint also replace the old record instead of duplicating the device.
+    svc.addSubscription("ws_1", { endpoint: "https://push.example.test/sub-a-new", keys: { p256dh: "p256dh-a2", auth: "auth-a2" } });
+    assert.equal(svc.count(), 3);
+    assert.equal(svc.countForWorkspace("ws_1"), 2);
 
     const okRes = await svc.send({ title: "Agent needs your input", body: "Approve the deploy?" }, "ws_1");
     assert.deepEqual(okRes, { sent: 2, removed: 0, failed: 0 });

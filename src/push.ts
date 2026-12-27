@@ -128,7 +128,10 @@ export class PushService {
       workspaceId,
       createdAt: new Date().toISOString(),
     };
-    this.subscriptions = this.subscriptions.filter((s) => s.endpoint !== record.endpoint);
+    // Same endpoint or same browser key pair = the same device re-subscribing; replace, don't duplicate.
+    this.subscriptions = this.subscriptions.filter(
+      (s) => s.endpoint !== record.endpoint && !(s.workspaceId === workspaceId && s.keys.p256dh === record.keys.p256dh),
+    );
     this.subscriptions.push(record);
     this.persist();
     return this.subscriptions.length;
