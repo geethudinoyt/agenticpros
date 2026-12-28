@@ -14,6 +14,7 @@ import {
   listAgentMessages,
   OpsError,
   pruneOldData,
+  requestAudit,
   resolveDecision,
   sendAgentPrompt,
 } from "./core/ops.ts";
@@ -330,7 +331,16 @@ root.post("/api/phone/messages", async (c) => {
 root.post("/api/phone/goals", async (c) => {
   const device = phoneAuth(c);
   if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
-  let body: { project?: string; title?: string; description?: string; swarm?: boolean; coordinatorSessionId?: string | null } = {};
+  let body: {
+    project?: string;
+    title?: string;
+    description?: string;
+    priority?: string;
+    targetDate?: string;
+    checklist?: string[];
+    swarm?: boolean;
+    coordinatorSessionId?: string | null;
+  } = {};
   try {
     body = (await c.req.json()) as typeof body;
   } catch {
@@ -341,9 +351,36 @@ root.post("/api/phone/goals", async (c) => {
     const result = await addGoal(store, device.workspaceId, String(body.project), {
       title: String(body?.title ?? ""),
       description: String(body?.description ?? ""),
+      priority: body?.priority,
+      targetDate: body?.targetDate,
+      checklist: Array.isArray(body?.checklist) ? body.checklist : [],
       swarm: body?.swarm !== false,
       coordinatorSessionId: body?.coordinatorSessionId ?? null,
       actor: "user",
+    });
+    c.header("cache-control", "no-store");
+    return c.json(result, 201);
+  } catch (err) {
+    if (err instanceof OpsError) return c.json({ error: err.message }, err.status as 400);
+    throw err;
+  }
+});
+
+// Ask a live agent (chosen by the engine) to run an honest AI audit of a project from the phone.
+root.post("/api/phone/audit", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: { project?: string; sessionId?: string | null } = {};
+  try {
+    body = (await c.req.json()) as typeof body;
+  } catch {
+    /* handled below */
+  }
+  if (!String(body?.project ?? "").trim()) return c.json({ error: "Pick a project to audit." }, 400);
+  try {
+    const result = await requestAudit(store, device.workspaceId, String(body.project), {
+      sessionId: body?.sessionId ?? null,
+      requestedBy: "user",
     });
     c.header("cache-control", "no-store");
     return c.json(result, 201);

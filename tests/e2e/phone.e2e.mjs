@@ -243,8 +243,20 @@ try {
 
   // 4b2 · add a goal for the team from the phone (goal composer → POST /api/phone/goals)
   const goalTitle = "E2E goal from phone";
+  // Use a fresh project so checklist tasks don't change the main e2e project's 100% completion check later.
+  const goalProjectSlug = "phone-goal-app";
+  const mkProject = await fetch(`${base}/api/projects`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "Phone Goal App", slug: goalProjectSlug }),
+  });
+  if (!mkProject.ok) fail(`could not create phone goal project: HTTP ${mkProject.status}`);
+  await phone.waitForFunction((slug) => [...document.querySelectorAll("#goalProject option")].some((o) => o.value === slug), goalProjectSlug, { timeout: 8000 });
+  await phone.locator("#goalProject").selectOption(goalProjectSlug);
   await phone.locator("#goalTitle").fill(goalTitle);
   await phone.locator("#goalDesc").fill("Added via the mobile goal composer");
+  await phone.locator("#goalChecklist").fill("Phone checklist task one\nPhone checklist task two");
+  await phone.locator("#goalPriority").selectOption("high");
   await phone.locator("#goalSend").click();
   await phone.waitForFunction(() => document.querySelector("#goalState")?.textContent?.includes("Goal added"), null, { timeout: 6000 });
   const phoneGoalState = (await phone.locator("#goalState").innerText()).trim();
@@ -253,10 +265,41 @@ try {
     headers: { authorization: `Bearer ${token}` },
   }).then((r) => r.json());
   const savedPhoneGoal = detailAfterGoal.goals.find((g) => g.title === goalTitle);
-  if (!savedPhoneGoal || savedPhoneGoal.source !== "user" || !savedPhoneGoal.description.includes("mobile goal composer")) {
+  if (
+    !savedPhoneGoal ||
+    savedPhoneGoal.source !== "user" ||
+    savedPhoneGoal.priority !== "high" ||
+    !savedPhoneGoal.description.includes("mobile goal composer") ||
+    savedPhoneGoal.taskCount !== 2
+  ) {
     fail(`phone goal did not reach the project: ${JSON.stringify(detailAfterGoal.goals)}`);
   }
-  const phoneGoal = { added: true, project: goalProject, state: phoneGoalState, source: savedPhoneGoal.source };
+  if (!phoneGoalState.includes("2 checklist tasks")) fail(`phone goal state missing checklist count: ${phoneGoalState}`);
+  const phoneGoalTasks = detailAfterGoal.tasks.filter((t) => t.goalId === savedPhoneGoal.id);
+  if (phoneGoalTasks.length !== 2) fail(`phone checklist tasks missing: ${JSON.stringify(phoneGoalTasks.map((t) => t.title))}`);
+  // Run an honest AI audit request from the phone.
+  await phone.locator("#auditBtn").click();
+  await phone.waitForFunction(() => document.querySelector("#auditState")?.textContent?.includes("Honest audit requested"), null, { timeout: 8000 });
+  const auditStateText = (await phone.locator("#auditState").innerText()).trim();
+  const auditMsgs = (await fetch(`${base}/api/messages?limit=80`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.json())).messages.filter(
+    (m) => m.source === "audit" && m.project?.slug === goalProjectSlug,
+  );
+  if (auditMsgs.length !== 1 || !auditMsgs[0].body.includes("submit_audit")) fail(`phone audit prompt missing: ${JSON.stringify(auditMsgs)}`);
+  const phoneGoal = {
+    added: true,
+    project: goalProject,
+    state: phoneGoalState,
+    source: savedPhoneGoal.source,
+    priority: savedPhoneGoal.priority,
+    checklistTasks: phoneGoalTasks.length,
+    auditState: auditStateText.slice(0, 120),
+  };
+  // Remove the temporary goal project so the later "project reaches 100%" check covers only the main e2e project.
+  const delGoalProject = await fetch(`${base}/api/projects/${goalProjectSlug}`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!delGoalProject.ok) fail(`could not clean up phone goal project: HTTP ${delGoalProject.status}`);
 
   // 4c · secure context (localhost) system notifications: permission remembered + activation notification
   const nCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

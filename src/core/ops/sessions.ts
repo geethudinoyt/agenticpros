@@ -12,6 +12,10 @@ export interface SessionView extends AgentSession {
   isStale: boolean;
   rateLimitActive: boolean;
   rateLimitExpired: boolean;
+  /** Number of live sub-agent sessions linked to this session. */
+  subagentCount: number;
+  /** Agent label of the parent session when this session is a sub-agent. */
+  parentAgent: string | null;
 }
 
 export interface SessionSummary {
@@ -22,6 +26,8 @@ export interface SessionSummary {
   idle: number;
   waiting: number;
   rateLimited: number;
+  /** Live sessions that are linked as sub-agents of another session. */
+  subAgents: number;
 }
 
 export interface SessionsPayload {
@@ -35,6 +41,8 @@ export function toSessionView(
   taskTitle: string | null,
   goalTitle: string | null,
   now: number,
+  subagentCount = 0,
+  parentAgent: string | null = null,
 ): SessionView {
   const lastSeen = new Date(session.lastSeenAt).getTime();
   const isStale =
@@ -52,6 +60,8 @@ export function toSessionView(
     isStale,
     rateLimitActive,
     rateLimitExpired,
+    subagentCount,
+    parentAgent,
   };
 }
 
@@ -66,6 +76,7 @@ export function summarizeSessions(sessions: SessionView[]): SessionSummary {
     idle: fresh.filter((s) => s.status === "idle").length,
     waiting: fresh.filter((s) => s.status === "waiting").length,
     rateLimited: live.filter((s) => s.status === "rate_limited" && s.rateLimitActive).length,
+    subAgents: live.filter((s) => Boolean(s.parentSessionId)).length,
   };
 }
 
@@ -104,13 +115,29 @@ export async function listSessionViews(
     return map.get(taskId) ?? null;
   }
   const views: SessionView[] = [];
+  const rawById = new Map(raw.map((s) => [s.id, s]));
+  const childCounts = new Map<string, number>();
+  for (const s of raw) {
+    if (s.status !== "stopped" && s.parentSessionId) {
+      childCounts.set(s.parentSessionId, (childCounts.get(s.parentSessionId) ?? 0) + 1);
+    }
+  }
   for (const session of raw) {
     const project = session.projectId ? (projectById.get(session.projectId) ?? null) : null;
     if (opts.projectSlug && project?.slug !== opts.projectSlug) continue;
     if (!opts.includeStopped && session.status === "stopped") continue;
     const info = await taskDetails(session.projectId, session.taskId);
+    const parent = session.parentSessionId ? rawById.get(session.parentSessionId) : null;
     views.push(
-      toSessionView(session, project, info?.title ?? null, info?.goalTitle ?? null, now),
+      toSessionView(
+        session,
+        project,
+        info?.title ?? null,
+        info?.goalTitle ?? null,
+        now,
+        childCounts.get(session.id) ?? 0,
+        parent?.agent ?? null,
+      ),
     );
   }
   const rank = (s: SessionView) =>
@@ -134,11 +161,21 @@ export function parseResetAt(raw: string | undefined): string | null | undefined
 export async function registerSession(
   store: SqlStore,
   workspaceId: string,
-  input: { agent: string; project?: string; taskId?: string; note?: string },
+  input: { agent: string; project?: string; taskId?: string; note?: string; parentSessionId?: string; role?: string },
 ): Promise<SessionView> {
   const agent = (input.agent ?? "").trim();
   if (!agent) throw new OpsError(400, "agent is required (e.g. 'Claude Code / claude-sonnet-4.5').");
   if (agent.length > 80) throw new OpsError(400, "agent is too long (max 80 chars).");
+  let parent: AgentSession | null = null;
+  if (input.parentSessionId && input.parentSessionId.trim()) {
+    parent = await store.getSession(input.parentSessionId.trim());
+    if (!parent || parent.workspaceId !== workspaceId) {
+      throw new OpsError(404, `Parent session "${input.parentSessionId}" not found. Call register_session for the parent first.`);
+    }
+    if (parent.status === "stopped") {
+      throw new OpsError(409, "The parent session has ended; start a new parent session before registering sub-agents.");
+    }
+  }
   let project: Project | null = null;
   let task: Task | null = null;
   if (input.project || input.taskId) {
@@ -149,8 +186,11 @@ export async function registerSession(
         throw new OpsError(404, `Task "${input.taskId}" not found in project "${project.slug}".`);
       }
     }
+  } else if (parent?.projectId) {
+    project = await store.getProjectById(parent.projectId);
   }
   const now = nowIso();
+  const role = (input.role ?? "").trim().slice(0, 40) || (parent ? "subagent" : "");
   const session: AgentSession = {
     id: uid("sess"),
     workspaceId,
@@ -164,13 +204,23 @@ export async function registerSession(
     startedAt: now,
     lastSeenAt: now,
     endedAt: null,
+    parentSessionId: parent?.id ?? null,
+    role,
   };
   await store.createSession(session);
   const goalTitle =
     task?.goalId && project
       ? ((await store.listGoals(project.id)).find((g) => g.id === task.goalId)?.title ?? null)
       : null;
-  return toSessionView(session, project, task?.title ?? null, goalTitle, Date.now());
+  if (parent && project) {
+    await event(store, project.id, {
+      type: "subagent_registered",
+      actor: "agent",
+      message: `${agent} joined as ${role || "subagent"} of ${parent.agent}`,
+      data: { sessionId: session.id, parentSessionId: parent.id, role },
+    });
+  }
+  return toSessionView(session, project, task?.title ?? null, goalTitle, Date.now(), 0, parent?.agent ?? null);
 }
 
 export async function requireSession(
@@ -194,7 +244,11 @@ export async function sessionViewFromRecord(store: SqlStore, session: AgentSessi
     const goals = await store.listGoals(session.projectId);
     goalTitle = goals.find((g) => g.id === task.goalId)?.title ?? null;
   }
-  return toSessionView(session, project, task?.title ?? null, goalTitle, Date.now());
+  const parent = session.parentSessionId ? await store.getSession(session.parentSessionId) : null;
+  const children = (await store.listSessionsForWorkspace(session.workspaceId, 400)).filter(
+    (s) => s.parentSessionId === session.id && s.status !== "stopped",
+  );
+  return toSessionView(session, project, task?.title ?? null, goalTitle, Date.now(), children.length, parent?.agent ?? null);
 }
 
 export async function heartbeatSession(
@@ -305,6 +359,8 @@ export async function reportRateLimit(
       startedAt: now,
       lastSeenAt: now,
       endedAt: null,
+      parentSessionId: null,
+      role: "",
     };
   }
   const now = Date.now();

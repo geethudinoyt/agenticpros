@@ -8,6 +8,7 @@ import type {
   Event,
   Evidence,
   Goal,
+  ProgressAudit,
   ProgressSnapshot,
   Project,
   SessionStatus,
@@ -78,6 +79,8 @@ function mapGoal(r: Row): Goal {
     weight: num(r.weight, 1),
     position: num(r.position, 0),
     source: str(r.source) === "user" ? "user" : "plan",
+    priority: str(r.priority) === "high" ? "high" : str(r.priority) === "low" ? "low" : "normal",
+    targetDate: str(r.target_date),
     createdAt: str(r.created_at),
   };
 }
@@ -118,6 +121,27 @@ function mapSession(r: Row): AgentSession {
     startedAt: str(r.started_at),
     lastSeenAt: str(r.last_seen_at),
     endedAt: r.ended_at == null ? null : str(r.ended_at),
+    parentSessionId: r.parent_session_id == null || str(r.parent_session_id) === "" ? null : str(r.parent_session_id),
+    role: str(r.role),
+  };
+}
+
+function mapProgressAudit(r: Row): ProgressAudit {
+  return {
+    id: str(r.id),
+    workspaceId: str(r.workspace_id),
+    projectId: str(r.project_id),
+    auditorSessionId: r.auditor_session_id == null || str(r.auditor_session_id) === "" ? null : str(r.auditor_session_id),
+    auditorAgent: str(r.auditor_agent),
+    summary: str(r.summary),
+    claimedPercent: num(r.claimed_percent),
+    verifiedPercent: num(r.verified_percent),
+    auditedPercent: num(r.audited_percent),
+    tasksTotal: num(r.tasks_total),
+    tasksDone: num(r.tasks_done),
+    overclaimedCount: num(r.overclaimed_count),
+    items: parseJson<ProgressAudit["items"]>(r.items, []),
+    createdAt: str(r.created_at),
   };
 }
 
@@ -235,8 +259,8 @@ export class SqlStore {
 
   async createSession(s: AgentSession): Promise<AgentSession> {
     await this.driver.run(
-      `INSERT INTO agent_sessions (id, workspace_id, project_id, task_id, agent, status, status_message, rate_limit_until, rate_limit_window, started_at, last_seen_at, ended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agent_sessions (id, workspace_id, project_id, task_id, agent, status, status_message, rate_limit_until, rate_limit_window, started_at, last_seen_at, ended_at, parent_session_id, role)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         s.id,
         s.workspaceId,
@@ -250,6 +274,8 @@ export class SqlStore {
         s.startedAt,
         s.lastSeenAt,
         s.endedAt,
+        s.parentSessionId,
+        s.role,
       ],
     );
     return s;
@@ -280,6 +306,8 @@ export class SqlStore {
       rateLimitWindow?: string;
       lastSeenAt?: string;
       endedAt?: string | null;
+      parentSessionId?: string | null;
+      role?: string;
     },
   ): Promise<void> {
     const sets: string[] = [];
@@ -297,6 +325,8 @@ export class SqlStore {
     if (patch.rateLimitWindow !== undefined) add("rate_limit_window", patch.rateLimitWindow);
     if (patch.lastSeenAt !== undefined) add("last_seen_at", patch.lastSeenAt);
     if (patch.endedAt !== undefined) add("ended_at", patch.endedAt);
+    if (patch.parentSessionId !== undefined) add("parent_session_id", patch.parentSessionId);
+    if (patch.role !== undefined) add("role", patch.role);
     if (sets.length === 0) return;
     params.push(id);
     await this.driver.run(`UPDATE agent_sessions SET ${sets.join(", ")} WHERE id = ?`, params);
@@ -429,9 +459,9 @@ export class SqlStore {
     await this.driver.run(`DELETE FROM tasks WHERE project_id = ?`, [projectId]);
     for (const g of goals) {
       await this.driver.run(
-        `INSERT INTO goals (id, project_id, title, description, weight, position, source, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.createdAt],
+        `INSERT INTO goals (id, project_id, title, description, weight, position, source, priority, target_date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.priority, g.targetDate, g.createdAt],
       );
     }
     for (const t of tasks) {
@@ -498,11 +528,48 @@ export class SqlStore {
 
   async insertGoal(g: Goal): Promise<Goal> {
     await this.driver.run(
-      `INSERT INTO goals (id, project_id, title, description, weight, position, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.createdAt],
+      `INSERT INTO goals (id, project_id, title, description, weight, position, source, priority, target_date, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.priority, g.targetDate, g.createdAt],
     );
     return g;
+  }
+
+  async listAudits(projectId: string, limit = 10): Promise<ProgressAudit[]> {
+    const rows = await this.driver.all<Row>(
+      `SELECT * FROM project_audits WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      [projectId, limit],
+    );
+    return rows.map(mapProgressAudit);
+  }
+
+  async getAudit(id: string): Promise<ProgressAudit | null> {
+    const row = await this.driver.get<Row>(`SELECT * FROM project_audits WHERE id = ?`, [id]);
+    return row ? mapProgressAudit(row) : null;
+  }
+
+  async createAudit(a: ProgressAudit): Promise<ProgressAudit> {
+    await this.driver.run(
+      `INSERT INTO project_audits (id, workspace_id, project_id, auditor_session_id, auditor_agent, summary, claimed_percent, verified_percent, audited_percent, tasks_total, tasks_done, overclaimed_count, items, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        a.id,
+        a.workspaceId,
+        a.projectId,
+        a.auditorSessionId,
+        a.auditorAgent,
+        a.summary,
+        a.claimedPercent,
+        a.verifiedPercent,
+        a.auditedPercent,
+        a.tasksTotal,
+        a.tasksDone,
+        a.overclaimedCount,
+        JSON.stringify(a.items),
+        a.createdAt,
+      ],
+    );
+    return a;
   }
 
   /** Atomically take a todo task for an agent. Returns false when another session claimed it first. */
@@ -864,6 +931,7 @@ export class SqlStore {
       "agent_sessions",
       "project_team_settings",
       "project_team_members",
+      "project_audits",
     ]) {
       await this.driver.run(`DELETE FROM ${table} WHERE project_id = ?`, [id]);
     }

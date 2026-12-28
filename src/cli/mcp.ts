@@ -256,9 +256,13 @@ async function autoHeartbeat(): Promise<void> {
 async function ensureSession(): Promise<void> {
   if (sessionId && sessionOpen) return;
   if (!token) return;
+  const parentSessionId = (process.env.CC_PARENT_SESSION_ID ?? "").trim();
+  const agentRole = (process.env.CC_AGENT_ROLE ?? "").trim();
   const data = await engineTool("register_session", {
     agent: agentLabel,
-    note: "Connected via command-center-agent-mcp",
+    note: parentSessionId ? "Sub-agent connected via command-center-agent-mcp" : "Connected via command-center-agent-mcp",
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...(agentRole ? { role: agentRole } : {}),
   });
   if (data && typeof data.id === "string") {
     sessionId = data.id;
@@ -506,17 +510,21 @@ async function handleLine(line: string): Promise<void> {
     if (toolName === "report_rate_limit" && !toolArgs.sessionId && sessionId) {
       forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
     }
-    // Session-aware tools: fill the wrapper's session so inbox prompts and team work attach to it.
+    // Session-aware tools: fill the wrapper's session so inbox prompts, audits and team work attach to it.
     if (
       (toolName === "get_inbox" ||
         toolName === "wait_for_inbox" ||
         toolName === "join_team" ||
         toolName === "claim_next_task" ||
-        toolName === "handoff_task") &&
+        toolName === "handoff_task" ||
+        toolName === "submit_audit") &&
       !toolArgs.sessionId &&
       sessionId
     ) {
       forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
+    }
+    if (toolName === "link_subagent" && !toolArgs.parentSessionId && sessionId) {
+      forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, parentSessionId: sessionId } } };
     }
     try {
       const out = await forward(forwardMessage);

@@ -66,6 +66,8 @@ export async function submitPlan(
       weight: 1,
       position: nextGoalPosition++,
       source: "plan",
+      priority: "normal",
+      targetDate: "",
       createdAt: now,
     });
   }

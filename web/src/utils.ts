@@ -90,21 +90,36 @@ export const EVENT_LABEL: Record<string, string> = {
   team_dispatched: "Team dispatched",
   task_handed_off: "Task handed off",
   task_released: "Task released",
+  goal_checklist_added: "Checklist added",
+  subagent_registered: "Sub-agent registered",
+  subagent_linked: "Sub-agent linked",
+  audit_requested: "Audit requested",
+  audit_submitted: "AI audit",
 };
 
 export type Tone = "green" | "accent" | "amber" | "blue" | "muted";
 
 export function eventTone(type: string): Tone {
-  if (type === "task_verified" || type === "decision_resolved" || type === "user_prompt_ack" || type === "team_dispatched") return "green";
-  if (type === "task_blocked" || type === "decision_requested" || type === "rate_limit") return "amber";
+  if (
+    type === "task_verified" ||
+    type === "decision_resolved" ||
+    type === "user_prompt_ack" ||
+    type === "team_dispatched" ||
+    type === "audit_submitted" ||
+    type === "subagent_registered"
+  )
+    return "green";
+  if (type === "task_blocked" || type === "decision_requested" || type === "rate_limit" || type === "audit_requested") return "amber";
   if (
     type === "task_completed" ||
     type === "plan_submitted" ||
     type === "user_prompt" ||
     type === "user_prompt_reply" ||
     type === "goal_added" ||
+    type === "goal_checklist_added" ||
     type === "team_joined" ||
-    type === "team_gathered"
+    type === "team_gathered" ||
+    type === "subagent_linked"
   )
     return "accent";
   if (type === "task_started" || type === "task_handed_off") return "blue";

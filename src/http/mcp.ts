@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { OpsError, ackAgentMessage, addGoal, addTask, blockTask, checkDecision, claimNextTask, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, getTeamView, handoffTask, heartbeatSession, joinTeam, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, replyToAgentMessage, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
+import { OpsError, ackAgentMessage, addGoal, addTask, blockTask, checkDecision, claimNextTask, compactAudit, completeTask, createProject, endSession, getAgentInbox, getAuditView, getProjectDetail, getTeamView, handoffTask, heartbeatSession, joinTeam, linkSubagent, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, replyToAgentMessage, reportRateLimit, requestAudit, requestDecision, resolveProject, startTask, submitAudit, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
 import { planGoalSchema, planTaskSchema, completeTaskSchema, evidenceSchema } from "../core/schemas.ts";
 import type { SqlStore } from "../store/sql-store.ts";
 
@@ -23,7 +23,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: "command-center", version: "0.9.0" };
+const SERVER_INFO = { name: "command-center", version: "1.0.0" };
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",
@@ -34,7 +34,9 @@ export const MCP_INSTRUCTIONS = [
   "Call post_update for notable findings. Re-read get_project after user responses. Never mark work done that is not done, and never claim evidence you did not produce.",
   "User prompts from the dashboard or paired phone: the user can send you instructions at any time. Call get_inbox (pass project and your sessionId) at the start of every turn and before you stop; when you have nothing else to do and the user may send instructions, call wait_for_inbox (long-polls up to 120s and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled — also report real progress with the normal task tools. Use reply_message on the messageId for interim progress notes or follow-up questions without closing the prompt (the user sees the thread on the dashboard and phone); ack_message after the work is done.",
   "Sessions & parallel agents: call register_session at session start (agent name/model, project, current taskId) and keep the returned sessionId. Call heartbeat_session when you start or switch tasks, when you resume, and at least every few minutes while working — including while you are running long shell commands, tests or builds (send status 'working') — so the user sees you as actively working instead of just connected. Call list_sessions before picking a task so parallel sessions do not duplicate each other's work. If an API rate limit or quota pauses you, call report_rate_limit (resetAt or retryAfterMinutes, window such as '5-hour window', and a short message) and stop cleanly; call heartbeat_session with status 'working' when you resume. Call end_session when you finish.",
-  "Team mode (several agents on one project): call join_team with project, sessionId and an optional role to join the project's team, and team_status to see the roster, coordinator, who owns which task and the ready task pool. Never start a task manually when a team exists: take work atomically with claim_next_task (it long-polls up to waitSeconds, default 0, max 120, and returns a runnable task or claimed:false). If a prompt says you are the team coordinator for a new user goal, break it into concrete tasks with add_task (goal = goalId) — do NOT call submit_plan when tasks/work already exist — tell the team with post_update, then claim_next_task yourself. Complete tasks with complete_task and real evidence. Use handoff_task to pass an in-progress task to a teammate (or omit toSessionId to return it to the pool). add_goal lets you record a new user goal as a separate goal; never duplicate tasks already owned by another session.",
+  "Team mode (several agents on one project): call join_team with project, sessionId and an optional role to join the project's team, and team_status to see the roster, coordinator, who owns which task and the ready task pool. Never start a task manually when a team exists: take work atomically with claim_next_task (it long-polls up to waitSeconds, default 0, max 120, and returns a runnable task or claimed:false). If a prompt says you are the team coordinator for a new user goal, break it into concrete tasks with add_task (goal = goalId) — do NOT call submit_plan when tasks/work already exist — tell the team with post_update, then claim_next_task yourself. Complete tasks with complete_task and real evidence. Use handoff_task to pass an in-progress task to a teammate (or omit toSessionId to return it to the pool). add_goal lets you record a new user goal as a separate goal (title, description, priority, targetDate, optional checklist tasks); never duplicate tasks already owned by another session.",
+  "Honest AI audit: claimed completion is not proof. When the user or a prompt asks for an honest audit (or you are about to declare a project complete), inspect the real repository/files/tests yourself and call submit_audit with one item per active task: verdict (verified | done | partial | not_done | blocked), an honest percentDone 0-100 against the task's acceptance criteria, findings (what you actually checked and what is missing) and evidence references. The platform computes weighted audited % from your per-task numbers and shows Audited % vs Claimed %. get_audit returns the latest audit, gaps and staleness; request_audit asks another live session (or the team coordinator) to audit. Never inflate an audit — the user relies on it to know what is truly done.",
+  "Sub-agents: when you spawn or work with helper agents, link them with link_subagent (existing childSessionId, or agent name to register a new tracked child session, optional project/taskId/role/note). Sub-agents inherit your project and appear nested with subagent counts on the Agents page and Team panel; keep them fresh with heartbeat_session(sessionId, …) and complete their tasks with evidence. Register a sub-agent process directly by passing parentSessionId (and role) to register_session (the stdio wrapper also reads CC_PARENT_SESSION_ID / CC_AGENT_ROLE).",
 ].join("\n");
 
 const projectArg = z
@@ -158,6 +160,13 @@ const schemas = {
     project: projectArg,
     title: z.string().min(2).max(160).describe("Short goal title, e.g. 'Ship team onboarding'."),
     description: z.string().max(2000).default("").describe("What done looks like, constraints, acceptance criteria."),
+    priority: z.enum(["low", "normal", "high"]).optional().describe("Goal priority (default normal)."),
+    targetDate: z.string().max(10).optional().describe("Optional target date YYYY-MM-DD."),
+    checklist: z
+      .array(z.string().min(2).max(160))
+      .max(30)
+      .optional()
+      .describe("Optional to-do checklist: each line becomes a real todo task for this goal immediately."),
   }),
   join_team: z.object({
     project: projectArg,
@@ -194,6 +203,12 @@ const schemas = {
     project: projectArg,
     taskId: z.string().max(60).optional().describe("Task you are working on now, if known."),
     note: z.string().max(600).optional().describe("What you are about to do."),
+    parentSessionId: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("Parent session id when this session is a sub-agent (the stdio wrapper also reads CC_PARENT_SESSION_ID)."),
+    role: z.string().max(40).optional().describe("Optional session role, e.g. 'subagent', 'reviewer', 'researcher'."),
   }),
   heartbeat_session: z.object({
     sessionId: z.string().min(1).max(60),
@@ -242,6 +257,64 @@ const schemas = {
   list_sessions: z.object({
     project: projectArg,
     includeStopped: z.boolean().optional().describe("Also return ended sessions."),
+  }),
+  submit_audit: z.object({
+    project: projectArg,
+    summary: z.string().min(3).max(2000).describe("Short honest summary of what you inspected and what you found."),
+    sessionId: z
+      .string()
+      .min(1)
+      .max(80)
+      .optional()
+      .describe("Your sessionId as auditor (the stdio wrapper fills this automatically; omit for 'AI auditor')."),
+    items: z
+      .array(
+        z.object({
+          taskId: z.string().min(1).max(60).describe("Task id from get_project."),
+          verdict: z
+            .enum(["verified", "done", "partial", "not_done", "blocked"])
+            .describe("verified/done = genuinely complete (forced 100%); partial = some real progress; not_done = nothing real (forced 0%); blocked = cannot proceed."),
+          percentDone: z
+            .number()
+            .min(0)
+            .max(100)
+            .describe("Honest completion of this task in reality, 0-100, judged against its acceptance criteria (done/verified are forced to 100, not_done to 0)."),
+          findings: z.string().max(2000).default("").describe("What you actually checked, what exists, what is missing or fake."),
+          evidence: z.array(z.string().min(1).max(300)).max(12).default([]).describe("Concrete references you verified: file path, test command/result, line, URL."),
+        }),
+      )
+      .min(1)
+      .max(300)
+      .describe("One item for EVERY non-cancelled task in the project."),
+  }),
+  get_audit: z.object({
+    project: projectArg,
+    historyLimit: z.number().min(1).max(20).optional().describe("How many previous audits to list (default 8)."),
+  }),
+  request_audit: z.object({
+    project: projectArg,
+    auditorSessionId: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("Optional live session to run the audit. Omit to auto-pick: team coordinator → idle member → working member → any live session."),
+  }),
+  link_subagent: z.object({
+    parentSessionId: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("Parent session (the stdio wrapper fills this with your session automatically)."),
+    childSessionId: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("An existing live session to link as your sub-agent. Omit to create a new tracked sub-agent session (then agent is required)."),
+    agent: z.string().max(80).optional().describe("Name of a new tracked sub-agent session, e.g. 'Claude Code subagent / Explore'."),
+    project: projectArg,
+    taskId: z.string().max(60).optional().describe("Optional task the sub-agent works on (todo tasks are claimed/started for it)."),
+    role: z.string().max(40).optional().describe("Sub-agent role label, e.g. 'subagent', 'reviewer', 'tester', 'researcher'."),
+    note: z.string().max(600).optional().describe("What the sub-agent is doing."),
   }),
 } as const;
 
@@ -403,6 +476,26 @@ const TOOL_META: Array<{
     description:
       "Hand off an in-progress task to a teammate session (toSessionId; they get a prompt with the task + note and become owner), or omit toSessionId to return the task to the shared todo pool. Use when you are blocked, a better-suited teammate is free, or priorities changed. The receiving session must not already be working on another task.",
   },
+  {
+    name: "request_audit",
+    description:
+      "Ask a live agent to run an honest AI audit of a project: queues a detailed audit prompt to the auditor (or auto-picks coordinator → idle member → working member → any live session) asking it to inspect the real files/tests and call submit_audit. Use when the user asks how much is REALLY done, or before trusting claimed completion.",
+  },
+  {
+    name: "submit_audit",
+    description:
+      "Submit the result of an honest AI audit: summary + one item per active task with verdict (verified/done/partial/not_done/blocked), honest percentDone 0-100 against acceptance criteria, findings (what you actually checked / what is missing) and evidence references. The platform computes weighted Audited % from your per-task assessments and compares it with Claimed % — never inflate.",
+  },
+  {
+    name: "get_audit",
+    description:
+      "Read the latest honest AI audit for a project: audited % vs claimed/verified %, how many tasks are really complete, over-claimed tasks, per-task verdicts/findings, audit history, and whether the audit is stale because tasks/goals changed since. Also embedded as `audit` in get_project.",
+  },
+  {
+    name: "link_subagent",
+    description:
+      "Track a helper agent under your session: pass an existing live childSessionId to link it, or pass agent (and optional project/taskId/role/note) to register a new tracked sub-agent session. Optionally assign a todo/in-progress task (todo tasks are atomically claimed and started for the child). Sub-agents appear nested on the Agents page and Team panel with counts; use heartbeat_session(sessionId) to keep a tracked child live.",
+  },
 ];
 
 function parseArgs<T extends z.ZodTypeAny>(schema: T, args: unknown): z.infer<T> {
@@ -456,21 +549,28 @@ function compactSession(s: SessionView) {
     rateLimitExpired: s.rateLimitExpired,
     isStale: s.isStale,
     lastSeenAt: s.lastSeenAt,
+    parentSessionId: s.parentSessionId,
+    parentAgent: s.parentAgent,
+    isSubagent: Boolean(s.parentSessionId),
+    subagentCount: s.subagentCount,
+    role: s.role,
   };
 }
 
 async function agentView(ctx: McpContext, projectSlug: string | undefined) {
   const project = await resolveProject(ctx.store, ctx.workspaceId, projectSlug);
-  const [detail, sessionData, team] = await Promise.all([
+  const [detail, sessionData, team, audit] = await Promise.all([
     getProjectDetail(ctx.store, ctx.workspaceId, project.slug),
     listSessionViews(ctx.store, ctx.workspaceId),
     getTeamView(ctx.store, ctx.workspaceId, project.slug),
+    compactAudit(ctx.store, ctx.workspaceId, project),
   ]);
   return {
     project: detail.project,
     progress: detail.progress,
     nextStep: detail.nextStep,
     team,
+    audit,
     goals: detail.goals.map((g) => ({
       id: g.id,
       title: g.title,
@@ -674,13 +774,20 @@ async function runTool(
       const result = await addGoal(store, workspaceId, args.project ?? "", {
         title: args.title,
         description: args.description,
+        priority: args.priority,
+        targetDate: args.targetDate,
+        checklist: args.checklist ?? [],
         swarm: false,
         actor: "agent",
       });
       return {
         goal: result.goal,
+        checklistTasks: result.checklistTasks,
         project: result.team.project,
-        nextStep: `Goal added with id "${result.goal.id}". Add tasks for it with add_task (goal: goal id), then claim_next_task for yourself or tell teammates via post_update.`,
+        nextStep:
+          result.checklistTasks > 0
+            ? `Goal added with id "${result.goal.id}" and ${result.checklistTasks} checklist task(s) already in the todo pool. Add any missing tasks with add_task (goal: goal id); teammates can claim_next_task the checklist right away.`
+            : `Goal added with id "${result.goal.id}". Add tasks for it with add_task (goal: goal id), then claim_next_task for yourself or tell teammates via post_update.`,
       };
     }
     case "join_team": {
@@ -711,6 +818,57 @@ async function runTool(
         note: args.note,
       });
     }
+    case "submit_audit": {
+      const args = parseArgs(schemas.submit_audit, rawArgs);
+      const res = await submitAudit(store, workspaceId, args.project ?? "", {
+        summary: args.summary,
+        auditorSessionId: args.sessionId ?? null,
+        items: args.items,
+      });
+      const a = res.audit;
+      return {
+        auditId: a.id,
+        auditedPercent: a.auditedPercent,
+        claimedPercent: a.claimedPercent,
+        verifiedPercent: a.verifiedPercent,
+        deltaVsClaimed: Math.round((a.auditedPercent - a.claimedPercent) * 10) / 10,
+        tasksTotal: a.tasksTotal,
+        tasksDone: a.tasksDone,
+        overclaimedCount: a.overclaimedCount,
+        auditor: a.auditorAgent,
+        summary: a.summary,
+        findings: a.items
+          .filter((i) => i.percentDone < 100 || i.findings)
+          .map((i) => ({ taskId: i.taskId, title: i.title, verdict: i.verdict, percentDone: i.percentDone, findings: i.findings })),
+        nextStep:
+          a.overclaimedCount > 0
+            ? `${a.overclaimedCount} task(s) were claimed done/verified but are not really complete. Report this honestly to the user; reopen or keep working on those tasks if asked.`
+            : "Audit recorded. Report the honest completion to the user; the dashboard now shows Audited % vs Claimed %.",
+      };
+    }
+    case "get_audit": {
+      const args = parseArgs(schemas.get_audit, rawArgs);
+      return getAuditView(store, workspaceId, args.project, args.historyLimit);
+    }
+    case "request_audit": {
+      const args = parseArgs(schemas.request_audit, rawArgs);
+      return requestAudit(store, workspaceId, args.project ?? "", {
+        sessionId: args.auditorSessionId ?? null,
+        requestedBy: "agent",
+      });
+    }
+    case "link_subagent": {
+      const args = parseArgs(schemas.link_subagent, rawArgs);
+      return linkSubagent(store, workspaceId, {
+        parentSessionId: args.parentSessionId ?? "",
+        childSessionId: args.childSessionId ?? null,
+        agent: args.agent,
+        project: args.project ?? null,
+        taskId: args.taskId ?? null,
+        role: args.role,
+        note: args.note,
+      });
+    }
     case "register_session": {
       const args = parseArgs(schemas.register_session, rawArgs);
       return registerSession(store, workspaceId, {
@@ -718,6 +876,8 @@ async function runTool(
         project: args.project,
         taskId: args.taskId,
         note: args.note,
+        parentSessionId: args.parentSessionId,
+        role: args.role,
       });
     }
     case "heartbeat_session": {

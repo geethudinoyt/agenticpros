@@ -9,9 +9,12 @@ import {
   authenticateToken,
   cancelTask,
   gatherTeam,
+  getAuditView,
   getTeamView,
   removeTeamMember,
+  requestAudit,
   setTeamMode,
+  submitAudit,
   createProject,
   createWorkspace,
   deleteProject,
@@ -327,12 +330,42 @@ export function createApp(opts: AppOptions) {
   app.get("/api/projects/:slug", async (c) => {
     const detail = await getProjectDetail(store, c.get("workspaceId"), c.req.param("slug"));
     const days = Number(c.req.query("days") ?? 14);
-    const [history, sessions, team] = await Promise.all([
+    const [history, sessions, team, audit] = await Promise.all([
       getProjectHistory(store, detail.project.id, days),
       listSessionViews(store, c.get("workspaceId"), { projectSlug: detail.project.slug }),
       getTeamView(store, c.get("workspaceId"), detail.project.slug),
+      getAuditView(store, c.get("workspaceId"), detail.project.slug),
     ]);
-    return c.json({ ...detail, history, sessions: sessions.sessions, team });
+    return c.json({ ...detail, history, sessions: sessions.sessions, team, audit });
+  });
+
+  // Honest AI audit: read latest audit + stale state, request an audit from a live agent, or submit one.
+  app.get("/api/projects/:slug/audit", async (c) => {
+    return c.json({ audit: await getAuditView(store, c.get("workspaceId"), c.req.param("slug")) });
+  });
+
+  app.post("/api/projects/:slug/audit/request", async (c) => {
+    let body: { sessionId?: string | null } = {};
+    try {
+      body = (await readJson(c)) as { sessionId?: string | null };
+    } catch {
+      /* empty body is fine */
+    }
+    const result = await requestAudit(store, c.get("workspaceId"), c.req.param("slug"), {
+      sessionId: body?.sessionId ?? null,
+      requestedBy: "user",
+    });
+    return c.json(result, 201);
+  });
+
+  app.post("/api/projects/:slug/audit", async (c) => {
+    const body = (await readJson(c)) as {
+      summary?: string;
+      auditorSessionId?: string | null;
+      items?: Array<{ taskId?: string; verdict?: string; percentDone?: number; findings?: string; evidence?: string[] }>;
+    };
+    const result = await submitAudit(store, c.get("workspaceId"), c.req.param("slug"), body);
+    return c.json(result, 201);
   });
 
   // Team / swarm collaboration: gather agents into a project, add a goal, dispatch the team, manage roles.
@@ -382,12 +415,18 @@ export function createApp(opts: AppOptions) {
     const body = (await readJson(c)) as {
       title?: string;
       description?: string;
+      priority?: string;
+      targetDate?: string;
+      checklist?: string[];
       swarm?: boolean;
       coordinatorSessionId?: string | null;
     };
     const result = await addGoal(store, c.get("workspaceId"), c.req.param("slug"), {
       title: body?.title ?? "",
       description: body?.description ?? "",
+      priority: body?.priority,
+      targetDate: body?.targetDate,
+      checklist: Array.isArray(body?.checklist) ? body.checklist : [],
       swarm: body?.swarm === true,
       coordinatorSessionId: body?.coordinatorSessionId ?? null,
       actor: "user",

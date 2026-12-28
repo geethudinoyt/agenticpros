@@ -1,6 +1,6 @@
 {
   "name": "command-center-agent-mcp",
-  "version": "0.9.1",
+  "version": "1.0.0",
   "private": false,
   "type": "module",
   "description": "Installable MCP server + local engine + dashboard for tracking goals, sessions and progress across parallel coding agents.",

@@ -155,6 +155,30 @@ const TEAM_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_team_members_project ON project_team_members(project_id)`,
 ];
 
+const AUDIT_STATEMENTS: string[] = [
+  `ALTER TABLE goals ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'`,
+  `ALTER TABLE goals ADD COLUMN target_date TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE agent_sessions ADD COLUMN parent_session_id TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+  `CREATE TABLE IF NOT EXISTS project_audits (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    auditor_session_id TEXT,
+    auditor_agent TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    claimed_percent REAL NOT NULL DEFAULT 0,
+    verified_percent REAL NOT NULL DEFAULT 0,
+    audited_percent REAL NOT NULL DEFAULT 0,
+    tasks_total INTEGER NOT NULL DEFAULT 0,
+    tasks_done INTEGER NOT NULL DEFAULT 0,
+    overclaimed_count INTEGER NOT NULL DEFAULT 0,
+    items TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audits_project ON project_audits(project_id, created_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
   { version: "0001", name: "initial", statements: INITIAL_STATEMENTS },
   {
@@ -182,6 +206,11 @@ export const MIGRATIONS: Migration[] = [
     name: "project_teams",
     statements: TEAM_STATEMENTS,
   },
+  {
+    version: "0007",
+    name: "audits_goals_subagents",
+    statements: AUDIT_STATEMENTS,
+  },
 ];
 
 /**
@@ -205,6 +234,7 @@ export const SCHEMA_STATEMENTS: string[] = [
   ...MESSAGE_STATEMENTS,
   ...MESSAGE_REPLY_STATEMENTS,
   ...TEAM_STATEMENTS,
+  ...AUDIT_STATEMENTS,
 ];
 
 export const SCHEMA_SQL = SCHEMA_STATEMENTS.map((s) => `${s};`).join("\n\n");

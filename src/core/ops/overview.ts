@@ -48,10 +48,24 @@ export interface OverviewTotals {
   rateLimitedSessions: number;
 }
 
+export interface WorkspaceAuditSummary {
+  /** Weighted honest completion across all projects (audited projects count their audited %, unaudited count 0). null when no audit exists yet. */
+  auditedPercent: number | null;
+  projectsAudited: number;
+  projectsTotal: number;
+  staleProjects: number;
+  tasksDone: number;
+  tasksTotal: number;
+  overclaimed: number;
+  lastAuditAt: string | null;
+  lastAuditor: string | null;
+}
+
 export interface WorkspaceOverview {
   workspace: { id: string; name: string };
   projects: ProjectSummary[];
   totals: OverviewTotals;
+  audit: WorkspaceAuditSummary;
   pendingDecisions: OverviewDecision[];
   blockedTasks: BlockedTaskInfo[];
   recentActivity: OverviewEvent[];
@@ -89,16 +103,43 @@ export async function getOverview(
   let totalWeight = 0;
   let completedWeight = 0;
   let verifiedWeight = 0;
+  let auditedWeight = 0;
+  let projectsAudited = 0;
+  let staleProjects = 0;
+  let auditTasksDone = 0;
+  let auditTasksTotal = 0;
+  let auditOverclaimed = 0;
+  let lastAuditAt: string | null = null;
+  let lastAuditor: string | null = null;
 
   for (const project of projects) {
-    const [tasks, decisions, events, goals, projectHistory] = await Promise.all([
+    const [tasks, decisions, events, goals, projectHistory, audits] = await Promise.all([
       store.listTasks(project.id),
       store.listDecisions(project.id),
       store.listEvents(project.id, 120),
       store.listGoals(project.id),
       getProjectHistory(store, project.id, days, now),
+      store.listAudits(project.id, 1),
     ]);
     const progress = computeProgress(tasks);
+    const latestAudit = audits[0] ?? null;
+    if (latestAudit) {
+      projectsAudited += 1;
+      auditedWeight += progress.totalWeight * (latestAudit.auditedPercent / 100);
+      auditTasksDone += latestAudit.tasksDone;
+      auditTasksTotal += latestAudit.tasksTotal;
+      auditOverclaimed += latestAudit.overclaimedCount;
+      if (!lastAuditAt || latestAudit.createdAt > lastAuditAt) {
+        lastAuditAt = latestAudit.createdAt;
+        lastAuditor = latestAudit.auditorAgent;
+      }
+      const auditedIds = new Set(latestAudit.items.map((i) => i.taskId));
+      const changed =
+        tasks.some((t) => t.updatedAt > latestAudit.createdAt || !auditedIds.has(t.id)) ||
+        latestAudit.items.some((i) => !tasks.some((t) => t.id === i.taskId)) ||
+        goals.some((g) => g.createdAt > latestAudit.createdAt);
+      if (changed) staleProjects += 1;
+    }
     const pending = decisions.filter((d) => d.status === "pending");
     const goalBriefs: GoalBrief[] = goals.map((g) => {
       const own = tasks.filter((t) => t.goalId === g.id);
@@ -186,6 +227,17 @@ export async function getOverview(
       blockedTasks: blockedTasks.length,
       activeSessions: sessions.summary.active,
       rateLimitedSessions: sessions.summary.rateLimited,
+    },
+    audit: {
+      auditedPercent: projectsAudited > 0 && totalWeight > 0 ? roundPct(auditedWeight, totalWeight) : null,
+      projectsAudited,
+      projectsTotal: projects.length,
+      staleProjects,
+      tasksDone: auditTasksDone,
+      tasksTotal: auditTasksTotal,
+      overclaimed: auditOverclaimed,
+      lastAuditAt,
+      lastAuditor,
     },
     pendingDecisions,
     blockedTasks,

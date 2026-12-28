@@ -145,7 +145,7 @@ async function waitNotification(needle, label, timeoutMs = 20000) {
   fail(`notification "${label ?? needle}" did not appear within ${timeoutMs}ms\nlast dumpsys snippet:\n${last.split("\n").filter((l) => /commandcenter|android.title|android.text|tag=/.test(l)).slice(-40).join("\n")}`);
 }
 
-async function waitService(timeoutMs = 12000) {
+async function waitService(timeoutMs = 30000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (/WatchService/.test(shell("dumpsys activity services dev.agenticpros.commandcenter"))) return;

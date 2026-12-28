@@ -110,6 +110,8 @@
   .goal-input { width:100%; box-sizing:border-box; height:42px; margin:0 0 8px; padding:0 12px; border-radius:10px; border:1px solid #2a2d34; background:#11141a; color:#eef0f3; font:inherit; font-size:13px; outline:none; }
   .goal-input:focus, .goal-text:focus { border-color:#4b5572; }
   .goal-text { width:100%; box-sizing:border-box; min-height:52px; margin:0 0 8px; padding:10px 12px; border-radius:10px; border:1px solid #2a2d34; background:#11141a; color:#eef0f3; font:inherit; font-size:12.5px; line-height:1.45; resize:vertical; outline:none; }
+  .goal-opts { display:flex; gap:8px; margin:0 0 9px; }
+  .goal-prio, .goal-date { flex:1; min-width:0; height:38px; padding:0 10px; border-radius:10px; border:1px solid #2a2d34; background:#11141a; color:#eef0f3; font:inherit; font-size:12.5px; outline:none; color-scheme:dark; }
   .goal-check { display:flex; align-items:flex-start; gap:7px; margin:0 0 10px; font-size:11.5px; line-height:1.45; color:#9aa1ac; cursor:pointer; }
   .goal-check input { margin-top:2px; accent-color:#a5b4ff; }
   .native-bar { border-color:#2b3350; background:linear-gradient(180deg,#141826,#101218); padding:14px 14px 12px; margin-bottom:12px; }
@@ -202,11 +204,24 @@
       <select id="goalProject" class="prompt-select" aria-label="Goal project"></select>
       <input id="goalTitle" class="goal-input" maxlength="160" placeholder="Goal title - e.g. Add Stripe subscriptions with tests" aria-label="Goal title" />
       <textarea id="goalDesc" class="goal-text" placeholder="Details / acceptance criteria (optional)" aria-label="Goal details"></textarea>
+      <textarea id="goalChecklist" class="goal-text" placeholder="Checklist - optional to-do list, one task per line" aria-label="Goal checklist"></textarea>
+      <div class="goal-opts">
+        <select id="goalPriority" class="goal-prio" aria-label="Goal priority">
+          <option value="normal">Normal priority</option>
+          <option value="high">High priority</option>
+          <option value="low">Low priority</option>
+        </select>
+        <input id="goalTarget" class="goal-date" type="date" aria-label="Goal target date" />
+      </div>
       <label class="goal-check"><input type="checkbox" id="goalSwarm" checked /> <span>Dispatch team: the coordinator splits it into tasks, teammates claim them automatically</span></label>
       <div class="prompt-row">
         <button id="goalSend" class="btn primary">Add goal &amp; assign team</button>
       </div>
       <div id="goalState" class="card-note" role="status"></div>
+      <div class="prompt-row" style="margin-top:10px">
+        <button id="auditBtn" class="btn" title="Ask a live agent to inspect the project honestly and submit an AI audit">Run honest AI audit</button>
+      </div>
+      <div id="auditState" class="card-note" role="status"></div>
     </div>
     <div id="alertsHere"></div>
     <div id="content"></div>
@@ -902,16 +917,21 @@
     var project = $("goalProject").value;
     if (!project) { $("goalState").textContent = "Create a project first, then add a goal."; return; }
     var swarm = $("goalSwarm").checked;
+    var checklist = $("goalChecklist").value.split(/\r?\n/).map(function (x) { return x.replace(/^\s*[-*•]\s*/, "").trim(); }).filter(function (x) { return x.length >= 2; });
     $("goalSend").disabled = true;
     $("goalState").textContent = "Adding goal" + (swarm ? " and assigning the team" : "") + "...";
-    api("/api/phone/goals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: project, title: title, description: $("goalDesc").value.trim(), swarm: swarm }) })
+    api("/api/phone/goals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: project, title: title, description: $("goalDesc").value.trim(), priority: $("goalPriority").value, targetDate: $("goalTarget").value, checklist: checklist, swarm: swarm }) })
       .then(function (r) {
         $("goalSend").disabled = false;
         $("goalTitle").value = "";
         $("goalDesc").value = "";
+        $("goalChecklist").value = "";
+        $("goalTarget").value = "";
+        $("goalPriority").value = "normal";
+        var listText = r.checklistTasks > 0 ? " (" + r.checklistTasks + " checklist task" + (r.checklistTasks === 1 ? "" : "s") + ")" : "";
         var msg = r.dispatched > 0
-          ? "Goal added - dispatched to " + r.dispatched + " agent" + (r.dispatched === 1 ? "" : "s") + (r.coordinatorAgent ? ", coordinator " + r.coordinatorAgent : "") + (r.autoGathered ? " (all live sessions gathered)" : "")
-          : "Goal added" + (swarm ? " - connect a live agent to dispatch it to the team" : "");
+          ? "Goal added" + listText + " - dispatched to " + r.dispatched + " agent" + (r.dispatched === 1 ? "" : "s") + (r.coordinatorAgent ? ", coordinator " + r.coordinatorAgent : "") + (r.autoGathered ? " (all live sessions gathered)" : "")
+          : "Goal added" + listText + (swarm ? " - connect a live agent to dispatch it to the team" : "");
         $("goalState").textContent = msg;
         if (pollTimer) clearTimeout(pollTimer);
         poll();
@@ -923,6 +943,23 @@
   });
   $("goalSwarm").addEventListener("change", function () {
     $("goalSend").textContent = $("goalSwarm").checked ? "Add goal & assign team" : "Add goal";
+  });
+  $("auditBtn").addEventListener("click", function () {
+    var project = $("goalProject").value;
+    if (!project) { $("auditState").textContent = "Create a project first, then run an audit."; return; }
+    $("auditBtn").disabled = true;
+    $("auditState").textContent = "Asking a live agent to audit honestly...";
+    api("/api/phone/audit", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: project }) })
+      .then(function (r) {
+        $("auditBtn").disabled = false;
+        $("auditState").textContent = "Honest audit requested -> " + r.agent + " (" + r.auditTaskCount + " task" + (r.auditTaskCount === 1 ? "" : "s") + "). It will inspect the project and submit_audit; the dashboard will show Audited %.";
+        if (pollTimer) clearTimeout(pollTimer);
+        poll();
+      })
+      .catch(function (err) {
+        $("auditBtn").disabled = false;
+        $("auditState").textContent = "Could not request audit: " + ((err && err.message) || String(err));
+      });
   });
   document.querySelector(".quick-row").addEventListener("click", function (e) {
     var b = e.target && e.target.closest ? e.target.closest(".quick-chip") : null;

@@ -9,6 +9,7 @@ import { RateLimitBanner } from "./Overview";
 import { PageHead, BriefText, Timeline } from "./shared";
 import { TaskBoard } from "./TaskBoard";
 import { TeamPanel } from "./TeamPanel";
+import { AuditPanel } from "./AuditPanel";
 
 const TASK_VIEW_KEY = "cc_task_view";
 const STATUS_FILTER_LABEL: Record<TaskStatus, string> = {
@@ -277,6 +278,13 @@ export function ProjectView({
         onChanged={onTeamChanged ?? (() => undefined)}
         onNotify={onNotify ?? (() => undefined)}
         onPromptMember={promptMember}
+      />
+
+      <AuditPanel
+        detail={detail}
+        token={token}
+        onChanged={onTeamChanged ?? (() => undefined)}
+        onNotify={onNotify ?? (() => undefined)}
       />
 
       <div className="proj-top">

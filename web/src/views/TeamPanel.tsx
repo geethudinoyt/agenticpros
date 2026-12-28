@@ -30,6 +30,9 @@ export function TeamPanel({
   const [showAdd, setShowAdd] = useState(false);
   const [goalTitle, setGoalTitle] = useState("");
   const [goalDesc, setGoalDesc] = useState("");
+  const [goalChecklist, setGoalChecklist] = useState("");
+  const [goalPriority, setGoalPriority] = useState<"low" | "normal" | "high">("normal");
+  const [goalTarget, setGoalTarget] = useState("");
   const [goalSwarm, setGoalSwarm] = useState(true);
   const [goalBusy, setGoalBusy] = useState(false);
 
@@ -37,6 +40,29 @@ export function TeamPanel({
   const otherCount = team.otherSessions.length;
   const teamOn = team.teamMode;
   const pendingGoals = detail.goals.filter((g) => g.taskCount === 0);
+  const memberIds = new Set(team.members.map((m) => m.sessionId));
+  const childrenByParent = new Map<string, typeof team.members>();
+  for (const m of team.members) {
+    if (m.parentSessionId && memberIds.has(m.parentSessionId)) {
+      const arr = childrenByParent.get(m.parentSessionId) ?? [];
+      arr.push(m);
+      childrenByParent.set(m.parentSessionId, arr);
+    }
+  }
+  const orderedMembers: typeof team.members = [];
+  const placed = new Set<string>();
+  for (const m of team.members) {
+    if (m.parentSessionId && memberIds.has(m.parentSessionId)) continue;
+    orderedMembers.push(m);
+    placed.add(m.sessionId);
+    for (const child of childrenByParent.get(m.sessionId) ?? []) {
+      orderedMembers.push(child);
+      placed.add(child.sessionId);
+    }
+  }
+  for (const m of team.members) {
+    if (!placed.has(m.sessionId)) orderedMembers.push(m);
+  }
 
   async function run(key: string, fn: () => Promise<string>) {
     if (busy) return;
@@ -95,25 +121,36 @@ export function TeamPanel({
     if (title.length < 2 || goalBusy) return;
     setGoalBusy(true);
     try {
+      const checklist = goalChecklist
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*[-*•]\s*/, "").trim())
+        .filter((line) => line.length >= 2);
       const res = await api.addGoal(token, project.slug, {
         title,
         description: goalDesc.trim(),
+        priority: goalPriority,
+        targetDate: goalTarget,
+        checklist,
         swarm: goalSwarm,
       });
+      const checklistText = (res.checklistTasks ?? 0) > 0 ? ` · ${res.checklistTasks} checklist task${res.checklistTasks === 1 ? "" : "s"} created` : "";
       if (res.dispatched > 0) {
         onNotify(
           "ok",
-          `Goal added — dispatched to ${res.dispatched} agent${res.dispatched === 1 ? "" : "s"}${
+          `Goal added${checklistText} — dispatched to ${res.dispatched} agent${res.dispatched === 1 ? "" : "s"}${
             res.coordinatorAgent ? `, coordinator ${res.coordinatorAgent}` : ""
           }${res.autoGathered ? " (all live sessions gathered)" : ""}`,
         );
       } else if (goalSwarm) {
-        onNotify("ok", "Goal added — connect a live agent to dispatch it to the team");
+        onNotify("ok", `Goal added${checklistText} — connect a live agent to dispatch it to the team`);
       } else {
-        onNotify("ok", "Goal added");
+        onNotify("ok", `Goal added${checklistText}`);
       }
       setGoalTitle("");
       setGoalDesc("");
+      setGoalChecklist("");
+      setGoalPriority("normal");
+      setGoalTarget("");
       await onChanged();
     } catch (err) {
       onNotify("err", err instanceof Error ? err.message : String(err));
@@ -144,8 +181,8 @@ export function TeamPanel({
               : `${summary.working} working · ${summary.idle + summary.waiting} connected${
                   summary.rateLimited ? ` · ${summary.rateLimited} rate limited` : ""
                 }${summary.stale ? ` · ${summary.stale} stale` : ""}${
-                  team.coordinatorAgent ? ` · coordinator ${team.coordinatorAgent}` : ""
-                }`}
+                  summary.subAgents ? ` · ${summary.subAgents} sub-agent${summary.subAgents === 1 ? "" : "s"}` : ""
+                }${team.coordinatorAgent ? ` · coordinator ${team.coordinatorAgent}` : ""}`}
           </p>
         </div>
         <div className="team-head-actions">
@@ -183,23 +220,35 @@ export function TeamPanel({
       {team.members.length > 0 ? (
         <>
           <div className="team-roster">
-            {team.members.map((m) => (
+            {orderedMembers.map((m) => (
               <article
                 key={m.sessionId}
-                className={`team-member ${m.isCoordinator ? "is-coordinator" : ""} ${m.isStale ? "is-stale" : ""}`}
+                className={`team-member ${m.isCoordinator ? "is-coordinator" : ""} ${m.isStale ? "is-stale" : ""} ${m.isSubagent ? "is-subagent" : ""}`}
                 data-session={m.sessionId}
                 data-role={m.isCoordinator ? "coordinator" : m.role}
+                data-subagent={m.isSubagent ? "true" : "false"}
+                data-parent={m.parentSessionId ?? ""}
               >
-                <AgentAvatar name={m.agent} status={m.status} size={34} />
+                <AgentAvatar name={m.agent} status={m.status} size={m.isSubagent ? 28 : 34} />
                 <div className="team-member-body">
                   <div className="team-member-top">
+                    {m.isSubagent && (
+                      <span className="role-chip role-subagent" title={`Sub-agent of ${m.parentAgent ?? "another session"}`}>
+                        ↳ Sub-agent{m.parentAgent ? ` of ${m.parentAgent}` : ""}
+                      </span>
+                    )}
                     <strong className="team-member-name">{m.agent}</strong>
                     {m.isCoordinator && (
                       <span className="role-chip role-coordinator" title="Breaks new goals into tasks and keeps the team unblocked">
                         <IconStar size={10} filled /> Coordinator
                       </span>
                     )}
-                    {!m.isCoordinator && m.role && m.role !== "member" && <span className="role-chip">{m.role}</span>}
+                    {!m.isCoordinator && !m.isSubagent && m.role && m.role !== "member" && <span className="role-chip">{m.role}</span>}
+                    {m.subagentCount > 0 && (
+                      <span className="role-chip role-subagent-count" title={`${m.subagentCount} sub-agent session(s) linked to this agent`}>
+                        {m.subagentCount} sub-agent{m.subagentCount === 1 ? "" : "s"}
+                      </span>
+                    )}
                     <span className={`sess-pill sess-pill-${m.status}`}>{SESSION_STATUS_LABEL[m.status] ?? m.status}</span>
                   </div>
                   <div className="team-member-task">
@@ -282,8 +331,10 @@ export function TeamPanel({
         <div className="team-pending-goals" title="Goals waiting for tasks — the coordinator breaks them down; you can also add tasks by prompting the team">
           <span className="team-pending-label">Awaiting breakdown</span>
           {pendingGoals.map((g) => (
-            <span key={g.id} className="team-pending-goal">
+            <span key={g.id} className={`team-pending-goal priority-${g.priority ?? "normal"}`}>
               {g.title}
+              {g.priority && g.priority !== "normal" ? ` · ${g.priority} priority` : ""}
+              {g.targetDate ? ` · due ${g.targetDate}` : ""}
               {g.source === "user" ? " · added by you" : ""}
             </span>
           ))}
@@ -319,6 +370,42 @@ export function TeamPanel({
             onChange={(e) => setGoalDesc(e.target.value)}
             aria-label="New goal details"
           />
+          <textarea
+            className="input team-goal-checklist"
+            rows={2}
+            placeholder={"Checklist — optional to-do list, one task per line (e.g.\n- Add login form\n- Write auth tests\n- Deploy to staging)"}
+            value={goalChecklist}
+            onChange={(e) => setGoalChecklist(e.target.value)}
+            aria-label="New goal checklist"
+          />
+          <div className="team-goal-options">
+            <label className="team-goal-opt">
+              <span>Priority</span>
+              <select
+                className="select"
+                value={goalPriority}
+                onChange={(e) => setGoalPriority(e.target.value as "low" | "normal" | "high")}
+                aria-label="Goal priority"
+              >
+                <option value="low">Low</option>
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+              </select>
+            </label>
+            <label className="team-goal-opt">
+              <span>Target date</span>
+              <input
+                className="input"
+                type="date"
+                value={goalTarget}
+                onChange={(e) => setGoalTarget(e.target.value)}
+                aria-label="Goal target date"
+              />
+            </label>
+            <span className="team-goal-opt-note">
+              Checklist lines become real todo tasks immediately — the team claims them without waiting for a plan.
+            </span>
+          </div>
           <div className="team-goal-row">
             <label className="team-check" title="Coordinator gets a planning prompt, every other team member gets a claim prompt">
               <input type="checkbox" checked={goalSwarm} onChange={(e) => setGoalSwarm(e.target.checked)} />

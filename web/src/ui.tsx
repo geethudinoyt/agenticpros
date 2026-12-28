@@ -398,7 +398,17 @@ export function GoalCard({
     <section className="card goal">
       <header className="goal-head">
         <div className="goal-titles">
-          <h3>{goal?.title ?? "Other tasks"}</h3>
+          <h3>
+            {goal?.title ?? "Other tasks"}
+            {goal && (
+              <span className="goal-badges">
+                {goal.priority === "high" && <span className="goal-badge high">High priority</span>}
+                {goal.priority === "low" && <span className="goal-badge low">Low priority</span>}
+                {goal.targetDate && <span className="goal-badge date">Target {goal.targetDate}</span>}
+                {goal.source === "user" && <span className="goal-badge user">Added by you</span>}
+              </span>
+            )}
+          </h3>
           {goal?.description && <p>{goal.description}</p>}
         </div>
         <div className="goal-side">

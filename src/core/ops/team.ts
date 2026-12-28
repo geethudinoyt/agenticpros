@@ -3,7 +3,7 @@ import type { SqlStore } from "../../store/sql-store.ts";
 import { OpsError, nowIso, uid, unmetDependencies } from "./base.ts";
 import { event, getProjectDetail, refreshStatus, resolveProject } from "./projects.ts";
 import { sendAgentPrompt } from "./messages.ts";
-import { heartbeatSession, SESSION_STALE_MS } from "./sessions.ts";
+import { heartbeatSession, registerSession, SESSION_STALE_MS } from "./sessions.ts";
 
 /* --------------------------------- types ---------------------------------- */
 
@@ -23,6 +23,12 @@ export interface TeamMemberView {
   statusMessage: string;
   lastSeenAt: string;
   startedAt: string;
+  /** Session-level role (e.g. "subagent"), separate from the team role above. */
+  sessionRole: string;
+  parentSessionId: string | null;
+  parentAgent: string | null;
+  subagentCount: number;
+  isSubagent: boolean;
 }
 
 export interface OtherSessionView {
@@ -71,6 +77,7 @@ export interface TeamView {
     idle: number;
     rateLimited: number;
     stale: number;
+    subAgents: number;
   };
 }
 
@@ -108,6 +115,8 @@ export interface HandoffResult {
 
 export interface AddGoalResult {
   goal: Goal;
+  /** Tasks created directly from the goal's checklist (0 when none were provided). */
+  checklistTasks: number;
   dispatched: number;
   coordinatorSessionId: string | null;
   coordinatorAgent: string | null;
@@ -247,12 +256,21 @@ export async function getTeamView(
         b.lastSeenAt.localeCompare(a.lastSeenAt),
     );
 
+  const allSessionsById = new Map(sessionsAll.map((s) => [s.id, s]));
+  const memberIds = new Set(membersRaw.map((s) => s.id));
+  const childCounts = new Map<string, number>();
+  for (const s of membersRaw) {
+    if (s.parentSessionId && memberIds.has(s.parentSessionId)) {
+      childCounts.set(s.parentSessionId, (childCounts.get(s.parentSessionId) ?? 0) + 1);
+    }
+  }
   const members: TeamMemberView[] = membersRaw.map((s) => {
     const task = s.taskId ? taskById.get(s.taskId) : null;
     const goal = s.projectId === project.id ? (goals.find((g) => g.id === task?.goalId) ?? null) : null;
     const role = roleBySession.get(s.id) || (s.id === coordinatorSessionId ? "coordinator" : "member");
     const until = s.rateLimitUntil ? new Date(s.rateLimitUntil).getTime() : NaN;
     const rateLimited = s.status === "rate_limited";
+    const parent = s.parentSessionId ? allSessionsById.get(s.parentSessionId) : null;
     return {
       sessionId: s.id,
       agent: s.agent,
@@ -269,6 +287,11 @@ export async function getTeamView(
       statusMessage: s.statusMessage,
       lastSeenAt: s.lastSeenAt,
       startedAt: s.startedAt,
+      sessionRole: s.role,
+      parentSessionId: s.parentSessionId,
+      parentAgent: parent?.agent ?? null,
+      subagentCount: childCounts.get(s.id) ?? 0,
+      isSubagent: Boolean(s.parentSessionId),
     };
   });
 
@@ -337,6 +360,7 @@ export async function getTeamView(
       idle: members.filter((m) => m.status === "idle").length,
       rateLimited: members.filter((m) => m.status === "rate_limited").length,
       stale: members.filter((m) => m.isStale).length,
+      subAgents: members.filter((m) => m.isSubagent).length,
     },
   };
 }
@@ -536,14 +560,36 @@ export async function addGoal(
   store: SqlStore,
   workspaceId: string,
   slug: string,
-  input: { title: string; description?: string; swarm?: boolean; coordinatorSessionId?: string | null; actor?: "user" | "agent" },
+  input: {
+    title: string;
+    description?: string;
+    priority?: string;
+    targetDate?: string;
+    checklist?: string[];
+    swarm?: boolean;
+    coordinatorSessionId?: string | null;
+    actor?: "user" | "agent";
+  },
 ): Promise<AddGoalResult> {
   const project = await resolveProject(store, workspaceId, slug);
   const title = (input.title ?? "").trim();
   if (title.length < 2) throw new OpsError(400, "Goal title must be at least 2 characters.");
   if (title.length > 160) throw new OpsError(400, "Goal title is too long (max 160 characters).");
   const description = (input.description ?? "").trim().slice(0, 2000);
-  const existing = await store.listGoals(project.id);
+  const priorityRaw = (input.priority ?? "normal").trim().toLowerCase();
+  const priority: Goal["priority"] = priorityRaw === "high" || priorityRaw === "low" ? priorityRaw : "normal";
+  const targetDate = (input.targetDate ?? "").trim();
+  if (targetDate && (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || !Number.isFinite(new Date(`${targetDate}T00:00:00Z`).getTime()))) {
+    throw new OpsError(400, "targetDate must be a YYYY-MM-DD date (or empty).");
+  }
+  const checklist = (Array.isArray(input.checklist) ? input.checklist : [])
+    .map((item) => String(item ?? "").replace(/^\s*[-*•]\s*/, "").trim())
+    .filter((item) => item.length >= 2)
+    .slice(0, 30)
+    .map((item) => item.slice(0, 160));
+
+  const existingGoals = await store.listGoals(project.id);
+  const existingTasks = await store.listTasks(project.id);
   const now = nowIso();
   const goal: Goal = {
     id: uid("goal"),
@@ -551,22 +597,68 @@ export async function addGoal(
     title,
     description,
     weight: 1,
-    position: existing.length,
+    position: existingGoals.length,
     source: "user",
+    priority,
+    targetDate,
     createdAt: now,
   };
   await store.insertGoal(goal);
   await store.updateProject(project.id, { updatedAt: now });
+
+  // Optional checklist: create one real todo task per line so progress counts from the start.
+  const checklistTasks: Task[] = checklist.map((item, i) => ({
+    id: uid("task"),
+    projectId: project.id,
+    goalId: goal.id,
+    title: item,
+    description: `Checklist task for goal "${title}"`,
+    acceptance: [],
+    dependsOn: [],
+    weight: 1,
+    estimate: "",
+    status: "todo",
+    owner: "",
+    evidence: [],
+    note: "",
+    position: existingTasks.length + i,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  }));
+  for (const t of checklistTasks) await store.insertTask(t);
+  if (checklistTasks.length > 0) {
+    await refreshStatus(store, project);
+    await event(store, project.id, {
+      type: "goal_checklist_added",
+      actor: input.actor ?? "user",
+      message: `Checklist added for goal "${title}": ${checklistTasks.length} task${checklistTasks.length === 1 ? "" : "s"}`,
+      data: { goalId: goal.id, taskIds: checklistTasks.map((t) => t.id), count: checklistTasks.length },
+    });
+  }
+
+  const meta = [
+    priority !== "normal" ? `${priority} priority` : "",
+    targetDate ? `target ${targetDate}` : "",
+    checklistTasks.length > 0 ? `${checklistTasks.length} checklist task${checklistTasks.length === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
   await event(store, project.id, {
     type: "goal_added",
     actor: input.actor ?? "user",
-    message: `Goal added: "${title}"${description ? ` — ${description.slice(0, 160)}` : ""}`,
-    data: { goalId: goal.id, swarm: input.swarm === true },
+    message: `Goal added: "${title}"${meta.length ? ` (${meta.join(" · ")})` : ""}${description ? ` — ${description.slice(0, 160)}` : ""}`,
+    data: {
+      goalId: goal.id,
+      swarm: input.swarm === true,
+      priority,
+      targetDate,
+      checklistTasks: checklistTasks.length,
+    },
   });
 
   if (!input.swarm) {
     return {
       goal,
+      checklistTasks: checklistTasks.length,
       dispatched: 0,
       coordinatorSessionId: null,
       coordinatorAgent: null,
@@ -592,6 +684,7 @@ export async function addGoal(
     await store.setTeamSettings(project.id, { teamMode: true, coordinatorSessionId: "" }, now);
     return {
       goal,
+      checklistTasks: checklistTasks.length,
       dispatched: 0,
       coordinatorSessionId: null,
       coordinatorAgent: null,
@@ -624,24 +717,41 @@ export async function addGoal(
   await store.setTeamSettings(project.id, { teamMode: true, coordinatorSessionId: coordinator.id }, now);
 
   const workers = members.filter((s) => s.id !== coordinator.id);
-  const details = description ? `\nDetails: ${description}` : "";
+  const details = [
+    description ? `Details: ${description}` : "",
+    priority !== "normal" ? `Priority: ${priority}` : "",
+    targetDate ? `Target date: ${targetDate}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   const teammateNames = members.map((s) => `${s.agent}${s.id === coordinator.id ? " (coordinator)" : ""}`).join(", ");
+  const checklistNote =
+    checklistTasks.length > 0
+      ? `The goal already includes ${checklistTasks.length} checklist task${checklistTasks.length === 1 ? "" : "s"} in the todo pool (${checklistTasks.map((t) => `${t.id} "${t.title}"`).join("; ")}). Review them with get_project and refine or add any missing tasks with add_task (goal "${goal.id}") — do not duplicate these checklist tasks.`
+      : `Then break this goal into small, concrete tasks: call add_task for each task with project "${project.slug}", goal "${goal.id}" (or the goal title), title, description, acceptance criteria and weight 1-5. Include the goal id "${goal.id}" in every add_task call. Give tasks clear, non-overlapping scopes so teammates can work in parallel; point out ordering in descriptions where needed. Do NOT call submit_plan if the project already has tasks or started work — use add_task.`;
 
   const coordinatorBody = [
     `New goal from the user on project "${project.name}" (slug: ${project.slug}).`,
-    `GOAL: "${title}"${details}`,
+    `GOAL: "${title}"${details ? `\n${details}` : ""}`,
     `Goal id: ${goal.id}. Team (${members.length}): ${teammateNames}.`,
     `You are the team coordinator for this goal. First call get_project with project "${project.slug}" to read the brief, existing goals, tasks and team.`,
-    `Then break this goal into small, concrete tasks: call add_task for each task with project "${project.slug}", goal "${goal.id}" (or the goal title), title, description, acceptance criteria and weight 1-5. Include the goal id "${goal.id}" in every add_task call. Give tasks clear, non-overlapping scopes so teammates can work in parallel; point out ordering in descriptions where needed. Do NOT call submit_plan if the project already has tasks or started work — use add_task.`,
-    `Aim for 2-8 tasks. Teammates are already waiting on claim_next_task, so they will claim the tasks as soon as you add them. After adding tasks, call team_status to see the roster, post_update with a one-line plan, then call claim_next_task (project "${project.slug}", sessionId, waitSeconds 30) to take a task yourself and start working.`,
-    `Use complete_task with real evidence when done, and handoff_task if a task should go to a specific teammate.`,
-  ].join("\n");
+    checklistNote,
+    checklistTasks.length > 0
+      ? `If the checklist already covers the goal, add only missing tasks or improvements; aim for a complete, non-overlapping task set.`
+      : `Aim for 2-8 tasks.`,
+    `Teammates are already waiting on claim_next_task, so they will claim the tasks as soon as they are in the pool. After planning, call team_status to see the roster, post_update with a one-line plan, then call claim_next_task (project "${project.slug}", sessionId, waitSeconds 30) to take a task yourself and start working.`,
+    `Use complete_task with real evidence when done, and handoff_task if a task should go to a specific teammate. When work is claimed complete, an honest AI audit can be requested at any time — keep evidence real.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const workerBody = [
     `New goal from the user on project "${project.name}" (slug: ${project.slug}).`,
-    `GOAL: "${title}"${details}`,
+    `GOAL: "${title}"${details ? `\n${details}` : ""}`,
     `Goal id: ${goal.id}. Team coordinator: ${coordinator.agent}. Teammates (${members.length}): ${teammateNames}.`,
-    `The coordinator is splitting this goal into tasks right now. Call claim_next_task with project "${project.slug}", your sessionId and waitSeconds 90 — it long-polls and returns as soon as a runnable task exists, so you can start immediately. Do NOT wait for the user.`,
+    checklistTasks.length > 0
+      ? `The goal already has ${checklistTasks.length} checklist task${checklistTasks.length === 1 ? "" : "s"} ready in the todo pool. Call claim_next_task with project "${project.slug}", your sessionId and waitSeconds 90 right now — it returns a task immediately.`
+      : `The coordinator is splitting this goal into tasks right now. Call claim_next_task with project "${project.slug}", your sessionId and waitSeconds 90 — it long-polls and returns as soon as a runnable task exists, so you can start immediately. Do NOT wait for the user.`,
     `If it returns claimed:false, call team_status and retry claim_next_task once; if tasks are still blocked, call wait_for_inbox briefly and try again.`,
     `When you get a task: read its description and acceptance criteria (get_project has full detail), heartbeat_session at least every few minutes while working, and complete_task with concrete evidence only when the criteria are met. Then call claim_next_task again to take the next task; if nothing is left, post_update a short summary and stop. Check team_status so you never duplicate a task another teammate owns.`,
   ].join("\n");
@@ -669,18 +779,20 @@ export async function addGoal(
   await event(store, project.id, {
     type: "team_dispatched",
     actor: "user",
-    message: `Goal dispatched to the team: "${title}" → ${dispatchedMessages.length} agent${dispatchedMessages.length === 1 ? "" : "s"}, coordinator ${coordinator.agent}${autoGathered ? " (all live sessions gathered)" : ""}`,
+    message: `Goal dispatched to the team: "${title}" → ${dispatchedMessages.length} agent${dispatchedMessages.length === 1 ? "" : "s"}, coordinator ${coordinator.agent}${autoGathered ? " (all live sessions gathered)" : ""}${checklistTasks.length > 0 ? ` · ${checklistTasks.length} checklist task${checklistTasks.length === 1 ? "" : "s"} ready` : ""}`,
     data: {
       goalId: goal.id,
       coordinatorSessionId: coordinator.id,
       dispatched: dispatchedMessages.length,
       autoGathered,
+      checklistTasks: checklistTasks.length,
       sessionIds: members.map((s) => s.id),
     },
   });
 
   return {
     goal,
+    checklistTasks: checklistTasks.length,
     dispatched: dispatchedMessages.length,
     coordinatorSessionId: coordinator.id,
     coordinatorAgent: coordinator.agent,
@@ -1000,3 +1112,211 @@ export async function joinTeam(
     team,
   };
 }
+
+/* ------------------------------- sub-agents -------------------------------- */
+
+export interface LinkSubagentResult {
+  parent: { sessionId: string; agent: string };
+  child: {
+    sessionId: string;
+    agent: string;
+    role: string;
+    status: string;
+    project: { slug: string; name: string } | null;
+    taskId: string | null;
+    taskTitle: string | null;
+    parentSessionId: string;
+  };
+  linkedExisting: boolean;
+  message: string;
+}
+
+/**
+ * Link a live session as a sub-agent of the calling parent session, or register a brand-new tracked
+ * sub-agent session (optionally assigned to a task). Cycles are rejected; linking can optionally move
+ * the child onto the parent's project / task (todo tasks are atomically started for the child).
+ */
+export async function linkSubagent(
+  store: SqlStore,
+  workspaceId: string,
+  input: {
+    parentSessionId: string;
+    childSessionId?: string | null;
+    agent?: string;
+    project?: string | null;
+    taskId?: string | null;
+    role?: string;
+    note?: string;
+  },
+): Promise<LinkSubagentResult> {
+  const parent = await requireLiveSession(store, workspaceId, input.parentSessionId);
+  const roleInput = (input.role ?? "").trim().slice(0, 40);
+  const now = nowIso();
+  const note = (input.note ?? "").trim().slice(0, 600);
+
+  if ((input.childSessionId ?? "").trim()) {
+    const child = await requireLiveSession(store, workspaceId, input.childSessionId!);
+    if (child.id === parent.id) throw new OpsError(400, "A session cannot be linked as its own sub-agent.");
+    // Reject cycles: parent must not already be below child.
+    let cursor: AgentSession | null = parent;
+    const seen = new Set<string>();
+    while (cursor?.parentSessionId && !seen.has(cursor.parentSessionId)) {
+      if (cursor.parentSessionId === child.id) {
+        throw new OpsError(400, `${child.agent} is already an ancestor of ${parent.agent}; linking would create a cycle.`);
+      }
+      seen.add(cursor.parentSessionId);
+      cursor = await store.getSession(cursor.parentSessionId);
+    }
+
+    let project: Project | null = null;
+    if (input.project && input.project.trim()) {
+      project = await resolveProject(store, workspaceId, input.project);
+    } else if (input.taskId && input.taskId.trim()) {
+      project = child.projectId
+        ? await store.getProjectById(child.projectId)
+        : parent.projectId
+          ? await store.getProjectById(parent.projectId)
+          : null;
+      if (!project) throw new OpsError(400, "Pass project (or give the parent/child a project) when linking a sub-agent to a task.");
+    } else if (input.taskId === undefined && child.projectId) {
+      project = await store.getProjectById(child.projectId);
+    } else if (parent.projectId) {
+      project = await store.getProjectById(parent.projectId);
+    }
+    if (project && child.projectId !== project.id) {
+      await moveSessionToProject(store, child, project, "agent");
+    }
+    const role = roleInput || child.role || "subagent";
+    const patch: Parameters<SqlStore["updateSession"]>[1] = {
+      parentSessionId: parent.id,
+      role,
+    };
+    if (project) patch.projectId = project.id;
+    if (note) patch.statusMessage = note;
+
+    let task: Task | null = null;
+    if (input.taskId && input.taskId.trim()) {
+      if (!project) throw new OpsError(400, "A project is required to link a sub-agent to a task.");
+      task = await store.getTask(project.id, input.taskId.trim());
+      if (!task) throw new OpsError(404, `Task "${input.taskId}" not found in project "${project.slug}".`);
+      if (task.status === "done" || task.status === "verified" || task.status === "cancelled") {
+        throw new OpsError(409, `Task "${task.title}" is ${task.status}; link the sub-agent to a todo/in-progress task or no task.`);
+      }
+      if (task.status === "blocked") {
+        throw new OpsError(409, `Task "${task.title}" is blocked; resolve the blocker before assigning a sub-agent.`);
+      }
+      if (task.status === "todo") {
+        const took = await store.claimTask(task.id, child.agent, now);
+        if (took) {
+          await event(store, project.id, {
+            taskId: task.id,
+            type: "task_started",
+            actor: "agent",
+            message: `${child.agent} (sub-agent of ${parent.agent}) claimed: "${task.title}"`,
+            data: { sessionId: child.id, parentSessionId: parent.id, owner: child.agent, via: "link_subagent" },
+          });
+          await refreshStatus(store, project);
+        }
+      }
+      patch.taskId = task.id;
+      patch.projectId = project.id;
+    }
+    await store.updateSession(child.id, patch);
+    if (project) {
+      // Sub-agents share the coordinator's team membership unless they already have a team role row.
+      const rows = await store.listTeamMembers(project.id);
+      if (!rows.some((r) => r.sessionId === child.id)) {
+        await store.setTeamMember(project.id, child.id, "member", now);
+      }
+      await event(store, project.id, {
+        type: "subagent_linked",
+        actor: "agent",
+        message: `${parent.agent} linked ${child.agent} as ${role}${task ? ` on "${task.title}"` : ""}`,
+        data: { sessionId: child.id, parentSessionId: parent.id, role, taskId: task?.id ?? null },
+      });
+    }
+    const fresh = (await store.getSession(child.id))!;
+    const freshTask = fresh.taskId && project ? await store.getTask(project.id, fresh.taskId) : null;
+    const msg = `${child.agent} is now a ${role} of ${parent.agent}${freshTask ? ` on task "${freshTask.title}"` : ""}.`;
+    return {
+      parent: { sessionId: parent.id, agent: parent.agent },
+      child: {
+        sessionId: fresh.id,
+        agent: fresh.agent,
+        role: fresh.role,
+        status: fresh.status,
+        project: project ? { slug: project.slug, name: project.name } : null,
+        taskId: freshTask?.id ?? null,
+        taskTitle: freshTask?.title ?? null,
+        parentSessionId: parent.id,
+      },
+      linkedExisting: true,
+      message: msg,
+    };
+  }
+
+  const agentName = (input.agent ?? "").trim();
+  if (!agentName) throw new OpsError(400, "Pass either childSessionId (an existing live session) or agent (a new sub-agent session to register).");
+  let projectSlug: string | undefined;
+  if (input.project && input.project.trim()) projectSlug = input.project.trim();
+  else if (parent.projectId) projectSlug = (await store.getProjectById(parent.projectId))?.slug;
+  const role = roleInput || "subagent";
+  const childView = await registerSession(store, workspaceId, {
+    agent: agentName,
+    project: projectSlug,
+    taskId: input.taskId ?? undefined,
+    note: note || `Sub-agent of ${parent.agent}`,
+    parentSessionId: parent.id,
+    role,
+  });
+  let project = childView.projectId ? await store.getProjectById(childView.projectId) : null;
+  let task: Task | null = null;
+  if (input.taskId && input.taskId.trim() && project) {
+    task = await store.getTask(project.id, input.taskId.trim());
+    if (task && task.status === "todo") {
+      const took = await store.claimTask(task.id, childView.agent, now);
+      if (took) {
+        await heartbeatSession(store, workspaceId, {
+          sessionId: childView.id,
+          project: project.slug,
+          taskId: task.id,
+          status: "working",
+          note: note || `Sub-agent of ${parent.agent}`,
+        });
+        await event(store, project.id, {
+          taskId: task.id,
+          type: "task_started",
+          actor: "agent",
+          message: `${childView.agent} (sub-agent of ${parent.agent}) claimed: "${task.title}"`,
+          data: { sessionId: childView.id, parentSessionId: parent.id, owner: childView.agent, via: "link_subagent" },
+        });
+        await refreshStatus(store, project);
+        task = await store.getTask(project.id, task.id);
+      }
+    }
+  }
+  if (project) {
+    const rows = await store.listTeamMembers(project.id);
+    if (!rows.some((r) => r.sessionId === childView.id)) {
+      await store.setTeamMember(project.id, childView.id, "member", now);
+    }
+  }
+  const fresh = (await store.getSession(childView.id))!;
+  const freshTask = task ?? (fresh.taskId && project ? await store.getTask(project.id, fresh.taskId) : null);
+  return {
+    parent: { sessionId: parent.id, agent: parent.agent },
+    child: {
+      sessionId: fresh.id,
+      agent: fresh.agent,
+      role: fresh.role || role,
+      status: fresh.status,
+      project: project ? { slug: project.slug, name: project.name } : null,
+      taskId: freshTask?.id ?? null,
+      taskTitle: freshTask?.title ?? null,
+      parentSessionId: parent.id,
+    },
+    linkedExisting: false,
+    message: `Registered ${fresh.agent} as a ${role} of ${parent.agent}${freshTask ? ` on task "${freshTask.title}"` : ""}. Use heartbeat_session with sessionId ${fresh.id} to keep its status fresh, and complete_task when its task is done.`,
+  };
+}
+

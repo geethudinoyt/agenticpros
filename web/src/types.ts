@@ -55,6 +55,8 @@ export interface Goal {
   weight: number;
   position: number;
   source?: "plan" | "user";
+  priority?: "low" | "normal" | "high";
+  targetDate?: string;
   createdAt: string;
 }
 
@@ -133,6 +135,10 @@ export interface SessionView {
   isStale: boolean;
   rateLimitActive: boolean;
   rateLimitExpired: boolean;
+  parentSessionId: string | null;
+  parentAgent: string | null;
+  role: string;
+  subagentCount: number;
 }
 
 export interface SessionSummary {
@@ -143,6 +149,7 @@ export interface SessionSummary {
   idle: number;
   waiting: number;
   rateLimited: number;
+  subAgents: number;
 }
 
 export interface SessionsPayload {
@@ -250,6 +257,11 @@ export interface TeamMemberView {
   statusMessage: string;
   lastSeenAt: string;
   startedAt: string;
+  sessionRole: string;
+  parentSessionId: string | null;
+  parentAgent: string | null;
+  subagentCount: number;
+  isSubagent: boolean;
 }
 
 export interface OtherSessionView {
@@ -297,11 +309,81 @@ export interface TeamView {
     idle: number;
     rateLimited: number;
     stale: number;
+    subAgents: number;
   };
+}
+
+export type AuditVerdict = "verified" | "done" | "partial" | "not_done" | "blocked";
+
+export interface AuditItemView {
+  taskId: string;
+  title: string;
+  statusAtAudit: TaskStatus;
+  weight: number;
+  verdict: AuditVerdict;
+  percentDone: number;
+  findings: string;
+  evidence: string[];
+  currentStatus: TaskStatus | "removed";
+  statusChanged: boolean;
+  changedAfterAudit: boolean;
+}
+
+export interface AuditSummaryView {
+  id: string;
+  auditedPercent: number;
+  claimedPercent: number;
+  verifiedPercent: number;
+  tasksTotal: number;
+  tasksDone: number;
+  overclaimedCount: number;
+  auditorAgent: string;
+  createdAt: string;
+  summary: string;
+}
+
+export interface AuditView {
+  project: ProjectRef;
+  latest:
+    | (Omit<AuditSummaryView, "id"> & {
+        id: string;
+        workspaceId: string;
+        projectId: string;
+        auditorSessionId: string | null;
+        items: AuditItemView[];
+      })
+    | null;
+  history: AuditSummaryView[];
+  current: {
+    claimedPercent: number;
+    verifiedPercent: number;
+    auditedPercent: number | null;
+    deltaVsClaimed: number | null;
+    totalWeight: number;
+    completedWeight: number;
+    counts: ProgressCounts;
+  };
+  stale: boolean;
+  staleReasons: string[];
+  changedTaskIds: string[];
+  needsAudit: boolean;
+}
+
+export interface WorkspaceAuditSummary {
+  auditedPercent: number | null;
+  projectsAudited: number;
+  projectsTotal: number;
+  staleProjects: number;
+  tasksDone: number;
+  tasksTotal: number;
+  overclaimed: number;
+  lastAuditAt: string | null;
+  lastAuditor: string | null;
 }
 
 export interface AddGoalResponse {
   goal: Goal;
+  checklistTasks?: number;
   dispatched: number;
   coordinatorSessionId: string | null;
   coordinatorAgent: string | null;
@@ -322,6 +404,7 @@ export interface ProjectDetail {
   history: HistoryPoint[];
   sessions: SessionView[];
   team: TeamView;
+  audit: AuditView;
 }
 
 export interface TrendSeries {
@@ -396,6 +479,7 @@ export interface WorkspaceOverview {
   workspace: { id: string; name: string };
   projects: ProjectSummary[];
   totals: OverviewTotals;
+  audit: WorkspaceAuditSummary;
   pendingDecisions: OverviewDecision[];
   blockedTasks: BlockedTaskInfo[];
   recentActivity: OverviewEvent[];

@@ -54,6 +54,9 @@ export interface Goal {
   position: number;
   /** "user" for goals added directly from the dashboard/phone; "plan" for goals created by submit_plan. */
   source: "plan" | "user";
+  priority: "low" | "normal" | "high";
+  /** Optional target date (YYYY-MM-DD, empty when unset). */
+  targetDate: string;
   createdAt: string;
 }
 
@@ -157,6 +160,42 @@ export interface AgentSession {
   startedAt: string;
   lastSeenAt: string;
   endedAt: string | null;
+  /** Set when a session is a sub-agent spawned / linked by another session. */
+  parentSessionId: string | null;
+  /** Free-form session role, e.g. "subagent", "reviewer", "researcher". */
+  role: string;
+}
+
+export type AuditVerdict = "verified" | "done" | "partial" | "not_done" | "blocked";
+
+export interface AuditItem {
+  taskId: string;
+  title: string;
+  /** Task status when the audit was taken. */
+  statusAtAudit: Task["status"];
+  weight: number;
+  verdict: AuditVerdict;
+  /** Honest completion of this task according to the auditing agent's own inspection (0-100). */
+  percentDone: number;
+  findings: string;
+  evidence: string[];
+}
+
+export interface ProgressAudit {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  auditorSessionId: string | null;
+  auditorAgent: string;
+  summary: string;
+  claimedPercent: number;
+  verifiedPercent: number;
+  auditedPercent: number;
+  tasksTotal: number;
+  tasksDone: number;
+  overclaimedCount: number;
+  items: AuditItem[];
+  createdAt: string;
 }
 
 export interface ProgressCounts {

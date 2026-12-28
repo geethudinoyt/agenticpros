@@ -9,3 +9,4 @@ export * from "./ops/sessions.ts";
 export * from "./ops/workspace.ts";
 export * from "./ops/messages.ts";
 export * from "./ops/team.ts";
+export * from "./ops/audit.ts";

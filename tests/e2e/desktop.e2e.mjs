@@ -613,19 +613,34 @@ try {
   // Add a goal with Swarm mode: coordinator is assigned and every team member gets a swarm prompt.
   await page.locator('.team-goal-form input[aria-label="New goal title"]').fill("Team goal from UI");
   await page.locator('.team-goal-form textarea[aria-label="New goal details"]').fill("Ship it together with tests");
+  await page.locator('.team-goal-form textarea[aria-label="New goal checklist"]').fill("- Checklist task one\n- Checklist task two");
+  await page.locator('.team-goal-form select[aria-label="Goal priority"]').selectOption("high");
+  await page.locator('.team-goal-form input[aria-label="Goal target date"]').fill("2026-12-31");
   await page.locator(".team-goal-form").getByRole("button", { name: /Add goal & assign team/i }).click();
   await page.waitForSelector(".team-card .team-member.is-coordinator", { timeout: 10000 });
   await page.waitForFunction(() => document.querySelector(".team-card")?.textContent?.includes("Swarm mode"), null, { timeout: 6000 });
-  const teamAfterGoal = (await (await api("GET", "/api/projects/team-flow")).body).team;
+  const detailAfterGoal = (await api("GET", "/api/projects/team-flow")).body;
+  const teamAfterGoal = detailAfterGoal.team;
   if (!teamAfterGoal.coordinatorSessionId || teamAfterGoal.teamMode !== true) fail(`team state after goal wrong: ${JSON.stringify(teamAfterGoal)}`);
   if (!teamAfterGoal.members.some((m) => m.isCoordinator)) fail("no coordinator member after goal dispatch");
+  const uiGoal = detailAfterGoal.goals.find((g) => g.title === "Team goal from UI");
+  if (!uiGoal || uiGoal.priority !== "high" || uiGoal.targetDate !== "2026-12-31") {
+    fail(`goal priority/target date not saved: ${JSON.stringify(uiGoal)}`);
+  }
+  const checklistTasks = detailAfterGoal.tasks.filter((t) => t.goalId === uiGoal.id);
+  if (checklistTasks.length !== 2 || !checklistTasks.some((t) => t.title === "Checklist task one") || !checklistTasks.some((t) => t.title === "Checklist task two")) {
+    fail(`goal checklist tasks missing: ${JSON.stringify(checklistTasks.map((t) => t.title))}`);
+  }
+  // The checklist tasks are already claimable and the coordinator prompt mentions them.
+  const readyTaskIds = detailAfterGoal.team.readyTasks.map((t) => t.id);
+  if (!checklistTasks.every((t) => readyTaskIds.includes(t.id))) fail("checklist tasks not in the ready pool");
   const allAfterGoal = (await (await api("GET", "/api/messages?limit=80")).body).messages;
   const swarmPrompts = allAfterGoal.filter((m) => m.source === "swarm" && m.project?.slug === "team-flow");
   if (swarmPrompts.length !== teamAfterGoal.members.length) {
     fail(`expected ${teamAfterGoal.members.length} swarm prompts, got ${swarmPrompts.length}`);
   }
   const coordPrompt = swarmPrompts.find((m) => m.sessionId === teamAfterGoal.coordinatorSessionId);
-  if (!coordPrompt || !coordPrompt.body.includes("team coordinator") || !coordPrompt.body.includes("add_task")) {
+  if (!coordPrompt || !coordPrompt.body.includes("team coordinator") || !coordPrompt.body.includes("add_task") || !coordPrompt.body.includes("already includes 2 checklist tasks")) {
     fail("coordinator swarm prompt missing instructions");
   }
   const workerPrompt = swarmPrompts.find((m) => m.sessionId !== teamAfterGoal.coordinatorSessionId);
@@ -646,6 +661,120 @@ try {
     coordinatorPromptHasInstructions: true,
     workerPromptHasClaim: true,
     swarmToggleWorks: true,
+    checklistTasks: checklistTasks.length,
+    goalPriority: uiGoal.priority,
+    goalTargetDate: uiGoal.targetDate,
+  };
+
+  // flow 6g · Honest AI audit (request from UI → agent submit_audit → honest % vs claimed, stale) + sub-agent hierarchy
+  const auditProj = await api("POST", "/api/projects", { name: "Audit Flow", slug: "audit-flow" });
+  if (auditProj.status !== 201) fail(`create audit project failed: ${JSON.stringify(auditProj)}`);
+  const auditPlan = await tool("submit_plan", {
+    project: "audit-flow",
+    goals: [{ key: "g", title: "Rock solid" }],
+    tasks: [
+      { title: "Real UI", goal: "g", weight: 1 },
+      { title: "Real API", goal: "g", weight: 2 },
+    ],
+  });
+  const [auditT1, auditT2] = auditPlan.tasks.map((t) => t.id);
+  await tool("start_task", { project: "audit-flow", taskId: auditT1, owner: "builder" });
+  await tool("complete_task", { project: "audit-flow", taskId: auditT1, summary: "UI claimed done", evidence: [{ type: "note", ref: "looks fine" }] });
+  await tool("start_task", { project: "audit-flow", taskId: auditT2, owner: "builder" });
+  await tool("complete_task", { project: "audit-flow", taskId: auditT2, summary: "API implemented", evidence: [{ type: "note", ref: "tests pass" }] });
+  const auditAgent = await tool("register_session", { agent: "Audit Agent", project: "audit-flow", status: "working" });
+  const uiParent = await tool("register_session", { agent: "UI Parent", project: "audit-flow", note: "coordinating work" });
+  const uiHelper = await tool("link_subagent", { parentSessionId: uiParent.id, agent: "UI Helper", project: "audit-flow", role: "tester", note: "checks the UI" });
+  const helperId = uiHelper.child.sessionId;
+  await page.goto(`${base}/app/#/p/audit-flow`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".audit-card", { timeout: 10000 });
+  const auditBefore = {
+    hasAudit: await page.locator(".audit-card").getAttribute("data-has-audit"),
+    emptyText: (await page.locator(".audit-empty").innerText()).replace(/\s+/g, " ").slice(0, 120),
+    runBtn: await page.locator(".audit-card").getByRole("button", { name: /Run first AI audit/i }).count(),
+  };
+  if (auditBefore.hasAudit !== "false" || auditBefore.runBtn !== 1) fail(`unexpected initial audit state: ${JSON.stringify(auditBefore)}`);
+  await page.locator(".audit-card").getByRole("button", { name: /Run first AI audit/i }).click();
+  await page.waitForTimeout(700);
+  const auditReqMsgs = (await (await api("GET", "/api/messages?limit=100")).body).messages.filter(
+    (m) => m.source === "audit" && m.project?.slug === "audit-flow",
+  );
+  if (auditReqMsgs.length !== 1 || !auditReqMsgs[0].body.includes("submit_audit") || !auditReqMsgs[0].sessionId) {
+    fail(`audit request prompt not queued correctly: ${JSON.stringify(auditReqMsgs.map((m) => m.sessionId))}`);
+  }
+  const auditSubmit = await tool("submit_audit", {
+    project: "audit-flow",
+    sessionId: auditAgent.id,
+    summary: "Inspected the repo: the UI is only a stub, the API is complete and tested.",
+    items: [
+      { taskId: auditT1, verdict: "partial", percentDone: 30, findings: "Only a stub — core UI logic and tests are missing.", evidence: ["src/ui/stub.ts"] },
+      { taskId: auditT2, verdict: "done", percentDone: 100, findings: "API implemented and tests pass.", evidence: ["npm test"] },
+    ],
+  });
+  if (auditSubmit.auditedPercent !== 76.7 || auditSubmit.claimedPercent !== 100 || auditSubmit.overclaimedCount !== 1) {
+    fail(`unexpected audit numbers: ${JSON.stringify({ a: auditSubmit.auditedPercent, c: auditSubmit.claimedPercent, o: auditSubmit.overclaimedCount })}`);
+  }
+  await page.waitForSelector('.audit-card[data-has-audit="true"]', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector(".audit-card")?.dataset.auditedPercent === "76.7", null, { timeout: 8000 });
+  const auditUi = {
+    audited: await page.locator(".audit-card").getAttribute("data-audited-percent"),
+    fresh: (await page.locator(".audit-status.fresh").innerText()).trim(),
+    score: (await page.locator(".audit-score-num").innerText()).replace(/\s+/g, " ").trim(),
+    delta: (await page.locator(".audit-delta").innerText()).replace(/\s+/g, " ").trim(),
+    overclaimed: (await page.locator(".audit-count.bad").innerText()).replace(/\s+/g, " ").trim(),
+    finding: (await page.locator(".audit-item.is-incomplete .audit-finding").innerText()).trim(),
+    itemPct: (await page.locator(".audit-item.is-incomplete .audit-item-pct").innerText()).trim(),
+  };
+  if (!auditUi.fresh.toLowerCase().includes("fresh") || !auditUi.score.includes("76.7") || !auditUi.delta.includes("-23.3") || !auditUi.overclaimed.includes("1") || !auditUi.finding.includes("Only a stub") || auditUi.itemPct !== "30% real") {
+    fail(`audit panel UI wrong: ${JSON.stringify(auditUi)}`);
+  }
+  // Overview rollup shows the honest audit strip.
+  await page.goto(`${base}/app/#/`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".overview-audit", { timeout: 12000 });
+  await page.waitForFunction(() => Number(document.querySelector(".overview-audit")?.getAttribute("data-audit-projects") || 0) >= 1, null, { timeout: 12000 });
+  const overviewAudit = {
+    projects: Number(await page.locator(".overview-audit").getAttribute("data-audit-projects")),
+    text: (await page.locator(".overview-audit").innerText()).replace(/\s+/g, " ").slice(0, 180),
+  };
+  if (overviewAudit.projects < 1 || !overviewAudit.text.includes("actually done") || !overviewAudit.text.includes("projects audited")) {
+    fail(`overview audit strip wrong: ${JSON.stringify(overviewAudit)}`);
+  }
+  // A task change after the audit makes it stale until re-audited.
+  await tool("add_task", { project: "audit-flow", title: "Post-audit task", description: "Added after the audit", weight: 1 });
+  await page.goto(`${base}/app/#/p/audit-flow`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('.audit-card[data-stale="true"]', { timeout: 10000 });
+  const auditStale = {
+    status: (await page.locator(".audit-status.stale").innerText()).trim(),
+    note: (await page.locator(".audit-stale-note").innerText()).replace(/\s+/g, " ").trim(),
+    runBtn: (await page.locator(".audit-card").getByRole("button", { name: /Run AI audit/i }).innerText()).trim(),
+  };
+  if (!auditStale.status.toLowerCase().includes("stale") || !auditStale.note.includes("changed or added") || !auditStale.runBtn.includes("Run AI audit")) {
+    fail(`stale audit UI wrong: ${JSON.stringify(auditStale)}`);
+  }
+  // Team panel shows the sub-agent nested under its parent with counts.
+  const subMember = page.locator(`.team-member[data-session="${helperId}"]`);
+  if ((await subMember.getAttribute("data-subagent")) !== "true") fail("sub-agent member not flagged");
+  const subMemberText = (await subMember.innerText()).replace(/\s+/g, " ");
+  if (!subMemberText.includes("UI Helper") || !subMemberText.includes("Sub-agent of UI Parent")) {
+    fail(`sub-agent team row wrong: ${subMemberText}`);
+  }
+  const parentMemberText = (await page.locator(`.team-member[data-session="${uiParent.id}"]`).innerText()).replace(/\s+/g, " ");
+  if (!parentMemberText.includes("1 sub-agent")) fail(`parent sub-agent count missing: ${parentMemberText}`);
+  // Agents page exposes hierarchy and pills too.
+  await page.locator(".nav-item", { hasText: "Agents" }).first().click();
+  await page.waitForSelector('.session-card[data-subagent="true"]', { timeout: 8000 });
+  const subCardText = (await page.locator(`.session-card[data-session="${helperId}"]`).innerText()).replace(/\s+/g, " ");
+  const parentCardText = (await page.locator(`.session-card[data-session="${uiParent.id}"]`).innerText()).replace(/\s+/g, " ");
+  if (!subCardText.includes("Sub-agent of UI Parent")) fail(`agents sub-agent card missing label: ${subCardText.slice(0, 120)}`);
+  if (!parentCardText.includes("1 sub-agent")) fail(`agents parent card missing sub-agent count: ${parentCardText.slice(0, 120)}`);
+  R.auditFlow = {
+    auditBefore,
+    promptQueued: true,
+    auditUi,
+    overviewAuditProjects: overviewAudit.projects,
+    auditStale,
+    subagentNestedInTeam: true,
+    subagentOnAgentsPage: true,
   };
 
   // flow 7 · Connect agents page: harness catalog covers every named IDE, searchable, with real snippets

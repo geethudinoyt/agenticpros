@@ -324,7 +324,7 @@ export function ConnectView({
             <div className="card-head card-head-tight">
               <div>
                 <h2 className="card-title">MCP tools exposed</h2>
-                <p className="card-sub">29 tools - the same for every harness.</p>
+                <p className="card-sub">33 tools - the same for every harness.</p>
               </div>
             </div>
             <div className="tool-grid">
@@ -358,6 +358,10 @@ export function ConnectView({
                 ["team_status", "Roster, coordinator, ready task pool"],
                 ["claim_next_task", "Atomically take the next runnable task"],
                 ["handoff_task", "Pass a task to a teammate or the pool"],
+                ["submit_audit", "Honest AI audit: per-task % + findings"],
+                ["get_audit", "Latest audit, gaps and staleness"],
+                ["request_audit", "Ask a live agent to audit reality"],
+                ["link_subagent", "Track helper agents under your session"],
               ].map(([name, desc]) => (
                 <div className="tool-item" key={name}>
                   <code>{name}</code>

@@ -662,13 +662,20 @@ test("migrations upgrade a legacy database and are idempotent", async () => {
   const rows = await d.all<{ version: string }>(
     `SELECT version FROM schema_migrations ORDER BY version`,
   );
-  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004", "0005", "0006"]);
+  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
   const messageCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_messages)`);
   assert.ok(messageCols.some((c) => c.name === "ack_note"));
   const replyCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_message_replies)`);
   assert.ok(replyCols.some((c) => c.name === "message_id"));
   const goalCols = await d.all<{ name: string }>(`PRAGMA table_info(goals)`);
   assert.ok(goalCols.some((c) => c.name === "source"));
+  assert.ok(goalCols.some((c) => c.name === "priority"));
+  assert.ok(goalCols.some((c) => c.name === "target_date"));
+  const sessionCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_sessions)`);
+  assert.ok(sessionCols.some((c) => c.name === "parent_session_id"));
+  assert.ok(sessionCols.some((c) => c.name === "role"));
+  const auditCols = await d.all<{ name: string }>(`PRAGMA table_info(project_audits)`);
+  assert.ok(auditCols.some((c) => c.name === "audited_percent"));
   const teamCols = await d.all<{ name: string }>(`PRAGMA table_info(project_team_members)`);
   assert.ok(teamCols.some((c) => c.name === "role"));
   d.close();
@@ -902,7 +909,7 @@ test("agent setup prompt names every MCP tool", async () => {
   for (const name of names) {
     assert.ok(src.includes(name), `web/src/agentPrompt.ts does not mention tool ${name}`);
   }
-  assert.equal(names.length, 29);
+  assert.equal(names.length, 33);
 });
 
 test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", async () => {
@@ -1156,6 +1163,238 @@ test("team swarm: gather sessions, add a goal, auto-divide tasks, claim atomical
   assert.equal(gammaDetail.goals[0].source, "user");
   assert.equal(gammaDetail.goals[1].source, "plan");
   assert.equal(gammaDetail.tasks.find((t: any) => t.title === "Task A").goalId, userGoalId);
+});
+
+test("goal features: checklist tasks, priority, target date, swarm prompt mentions checklist, MCP add_goal", async () => {
+  await api("POST", "/api/projects", { name: "Goal App", slug: "goal-app" });
+  const res = await api("POST", "/api/projects/goal-app/goals", {
+    title: "Ship checkout",
+    description: "Checkout v1",
+    priority: "high",
+    targetDate: "2026-12-31",
+    checklist: ["Add checkout API", "- Add checkout UI", "Write checkout tests"],
+    swarm: false,
+  });
+  assert.equal(res.status, 201);
+  const body = (await res.json()) as any;
+  assert.equal(body.goal.priority, "high");
+  assert.equal(body.goal.targetDate, "2026-12-31");
+  assert.equal(body.checklistTasks, 3);
+  assert.equal(body.dispatched, 0);
+  const detail = (await (await api("GET", "/api/projects/goal-app")).json()) as any;
+  assert.equal(detail.goals.length, 1);
+  assert.equal(detail.goals[0].taskCount, 3);
+  assert.equal(detail.goals[0].priority, "high");
+  assert.equal(detail.tasks.length, 3);
+  assert.ok(detail.tasks.every((t: any) => t.goalId === body.goal.id && t.status === "todo"));
+  assert.ok(detail.tasks.every((t: any) => !t.title.startsWith("- ")));
+
+  const ag = (await tool("add_goal", {
+    project: "goal-app",
+    title: "Polish docs",
+    priority: "low",
+    targetDate: "2027-01-15",
+    checklist: ["Write README", "Add examples"],
+  })).data;
+  assert.equal(ag.goal.priority, "low");
+  assert.equal(ag.goal.targetDate, "2027-01-15");
+  assert.equal(ag.checklistTasks, 2);
+  assert.ok(ag.goal.id);
+
+  const bad = await api("POST", "/api/projects/goal-app/goals", { title: "Bad date", targetDate: "tomorrow" });
+  assert.equal(bad.status, 400);
+
+  const s1 = (await tool("register_session", { agent: "Goal Agent One", project: "goal-app" })).data;
+  const s2 = (await tool("register_session", { agent: "Goal Agent Two", project: "goal-app" })).data;
+  const swRes = await api("POST", "/api/projects/goal-app/goals", {
+    title: "Launch billing",
+    description: "Billing live",
+    priority: "high",
+    checklist: ["Add billing provider", "Add billing pages"],
+    swarm: true,
+  });
+  assert.equal(swRes.status, 201);
+  const sw = (await swRes.json()) as any;
+  assert.equal(sw.checklistTasks, 2);
+  assert.equal(sw.dispatched, 2);
+  const coordId = sw.coordinatorSessionId as string;
+  const workerId = coordId === s1.id ? s2.id : s1.id;
+  const coordInbox = (await tool("get_inbox", { project: "goal-app", sessionId: coordId })).data;
+  const coordMsg = coordInbox.messages.find((m: any) => m.source === "swarm");
+  assert.ok(coordMsg.body.includes("already includes 2 checklist tasks"));
+  assert.ok(coordMsg.body.includes("do not duplicate"));
+  const workerInbox = (await tool("get_inbox", { project: "goal-app", sessionId: workerId })).data;
+  const workerMsg = workerInbox.messages.find((m: any) => m.source === "swarm");
+  assert.ok(workerMsg.body.includes("2 checklist tasks ready"));
+  assert.ok(workerMsg.body.includes("waitSeconds 90"));
+  const after = (await (await api("GET", "/api/projects/goal-app")).json()) as any;
+  const launch = after.goals.find((g: any) => g.title === "Launch billing");
+  assert.equal(launch.taskCount, 2);
+  assert.equal(launch.priority, "high");
+});
+
+test("honest AI audit: weighted audited %, over-claimed gaps, staleness and request prompt", async () => {
+  await api("POST", "/api/projects", { name: "Audit App", slug: "audit-app" });
+  const plan = (await tool("submit_plan", {
+    project: "audit-app",
+    goals: [{ key: "g", title: "Core" }],
+    tasks: [
+      { title: "Task Done Claim", goal: "g", weight: 1 },
+      { title: "Task Partial", goal: "g", weight: 2 },
+      { title: "Task Todo", goal: "g", weight: 1 },
+    ],
+  })).data;
+  const [t1, t2, t3] = plan.tasks.map((t: any) => t.id);
+  await tool("start_task", { project: "audit-app", taskId: t1, owner: "builder" });
+  await tool("complete_task", { project: "audit-app", taskId: t1, summary: "Claimed done", evidence: [{ type: "note", ref: "trust me" }] });
+  await tool("start_task", { project: "audit-app", taskId: t2, owner: "builder" });
+  const auditor = (await tool("register_session", { agent: "Auditor AI", project: "audit-app" })).data;
+
+  const sub = (await tool("submit_audit", {
+    project: "audit-app",
+    sessionId: auditor.id,
+    summary: "Checked repository files and tests honestly.",
+    items: [
+      { taskId: t1, verdict: "partial", percentDone: 40, findings: "UI scaffold only; no API and no tests", evidence: ["src/ui.tsx"] },
+      { taskId: t2, verdict: "done", percentDone: 100, findings: "Implemented and tests pass", evidence: ["npm test"] },
+      { taskId: t3, verdict: "not_done", percentDone: 0, findings: "Not started" },
+    ],
+  })).data;
+  assert.equal(sub.auditedPercent, 60); // (1*40 + 2*100 + 1*0) / 4
+  assert.equal(sub.claimedPercent, 25); // only t1 claimed done (weight 1 of 4)
+  assert.equal(sub.verifiedPercent, 0);
+  assert.equal(sub.tasksDone, 1);
+  assert.equal(sub.tasksTotal, 3);
+  assert.equal(sub.overclaimedCount, 1);
+  assert.equal(sub.auditor, "Auditor AI");
+
+  const gp = (await tool("get_project", { project: "audit-app" })).data;
+  assert.equal(gp.audit.auditedPercent, 60);
+  assert.equal(gp.audit.claimedPercent, 25);
+  assert.equal(gp.audit.needsAudit, false);
+  assert.ok(gp.audit.findings.some((f: any) => f.taskId === t1 && f.findings.includes("UI scaffold")));
+
+  const ga = (await tool("get_audit", { project: "audit-app", historyLimit: 5 })).data;
+  assert.equal(ga.latest.auditedPercent, 60);
+  assert.equal(ga.latest.items.length, 3);
+  assert.equal(ga.current.auditedPercent, 60);
+  assert.equal(ga.current.deltaVsClaimed, 35);
+  assert.equal(ga.stale, false);
+  assert.equal(ga.needsAudit, false);
+
+  // Must cover every active task.
+  const incomplete = await tool("submit_audit", {
+    project: "audit-app",
+    sessionId: auditor.id,
+    summary: "Missing tasks should fail",
+    items: [{ taskId: t1, verdict: "done", percentDone: 100, findings: "x" }],
+  });
+  assert.equal(incomplete.isError, true);
+  assert.match(incomplete.text, /Missing 2/);
+
+  // Any later task change makes the audit stale until re-audited.
+  await new Promise((r) => setTimeout(r, 10));
+  await tool("start_task", { project: "audit-app", taskId: t3, owner: "builder2" });
+  const stale = (await tool("get_audit", { project: "audit-app" })).data;
+  assert.equal(stale.stale, true);
+  assert.equal(stale.needsAudit, true);
+  assert.ok(stale.staleReasons.length > 0);
+  assert.ok(stale.changedTaskIds.includes(t3));
+  const restAudit = (await (await api("GET", "/api/projects/audit-app/audit")).json()) as any;
+  assert.equal(restAudit.audit.stale, true);
+
+  // Requesting an audit queues a detailed prompt to the chosen live agent.
+  const req = await api("POST", "/api/projects/audit-app/audit/request", { sessionId: auditor.id });
+  assert.equal(req.status, 201);
+  const reqBody = (await req.json()) as any;
+  assert.equal(reqBody.sessionId, auditor.id);
+  assert.equal(reqBody.auditTaskCount, 3);
+  const inbox = (await tool("get_inbox", { project: "audit-app", sessionId: auditor.id })).data;
+  const auditMsg = inbox.messages.find((m: any) => m.source === "audit");
+  assert.ok(auditMsg && auditMsg.body.includes("Honest AI audit requested") && auditMsg.body.includes("submit_audit"));
+  assert.ok(auditMsg.body.includes("do not trust claimed"));
+  // MCP request_audit auto-picks a live session; activity records both events.
+  const ra = (await tool("request_audit", { project: "audit-app" })).data;
+  assert.ok(ra.sessionId && ra.messageId);
+  const act = ((await (await api("GET", "/api/activity?project=audit-app")).json()) as any).events;
+  assert.ok(act.some((e: any) => e.type === "audit_submitted" && e.message.includes("AI audit by Auditor AI")));
+  assert.ok(act.some((e: any) => e.type === "audit_requested" && e.message.includes("Honest AI audit requested")));
+  // Overview rollup includes the workspace honest audit summary.
+  const overview = (await (await api("GET", "/api/overview")).json()) as any;
+  assert.equal(overview.audit.projectsAudited, 1);
+  assert.equal(overview.audit.tasksDone, 1);
+  assert.equal(overview.audit.overclaimed, 1);
+  assert.ok(overview.audit.auditedPercent !== null && overview.audit.auditedPercent > 0);
+});
+
+test("sub-agents: register and link helpers, counts for parents and teams, task claim, cycle guard", async () => {
+  await api("POST", "/api/projects", { name: "Sub App", slug: "sub-app" });
+  const plan = (await tool("submit_plan", {
+    project: "sub-app",
+    goals: [{ key: "g", title: "Goal" }],
+    tasks: [
+      { title: "Parent task", goal: "g", weight: 1 },
+      { title: "Child task", goal: "g", weight: 1 },
+    ],
+  })).data;
+  const [t1, t2] = plan.tasks.map((t: any) => t.id);
+  const parent = (await tool("register_session", { agent: "Main Agent", project: "sub-app", taskId: t1 })).data;
+  await tool("start_task", { project: "sub-app", taskId: t1, owner: "Main Agent" });
+
+  const linked = (await tool("link_subagent", {
+    parentSessionId: parent.id,
+    agent: "Helper One",
+    taskId: t2,
+    role: "tester",
+    note: "Writing tests",
+  })).data;
+  assert.equal(linked.linkedExisting, false);
+  assert.equal(linked.child.parentSessionId, parent.id);
+  assert.equal(linked.child.role, "tester");
+  assert.equal(linked.child.taskId, t2);
+  const childId = linked.child.sessionId as string;
+  const detail1 = (await (await api("GET", "/api/projects/sub-app")).json()) as any;
+  assert.equal(detail1.tasks.find((t: any) => t.id === t2).status, "in_progress");
+  assert.equal(detail1.tasks.find((t: any) => t.id === t2).owner, "Helper One");
+
+  const sessions1 = ((await (await api("GET", "/api/sessions")).json()) as any).sessions;
+  assert.equal(sessions1.find((s: any) => s.id === parent.id).subagentCount, 1);
+
+  // A sub-agent process can register itself directly with parentSessionId + role.
+  const direct = (await tool("register_session", { agent: "Helper Two", parentSessionId: parent.id, role: "reviewer" })).data;
+  assert.equal(direct.parentSessionId, parent.id);
+  assert.equal(direct.parentAgent, "Main Agent");
+  assert.equal(direct.role, "reviewer");
+  assert.equal(direct.project.slug, "sub-app");
+
+  // Link an existing live session as a sub-agent and move it onto the project.
+  const side = (await tool("register_session", { agent: "Side Agent" })).data;
+  const linkExisting = (await tool("link_subagent", {
+    parentSessionId: parent.id,
+    childSessionId: side.id,
+    project: "sub-app",
+    role: "researcher",
+  })).data;
+  assert.equal(linkExisting.linkedExisting, true);
+  assert.equal(linkExisting.child.parentSessionId, parent.id);
+  assert.equal(linkExisting.child.project.slug, "sub-app");
+
+  const team = (await tool("team_status", { project: "sub-app" })).data;
+  assert.equal(team.members.length, 4);
+  assert.equal(team.summary.subAgents, 3);
+  assert.equal(team.members.find((m: any) => m.sessionId === parent.id).subagentCount, 3);
+  assert.ok(team.members.find((m: any) => m.sessionId === childId).isSubagent);
+  assert.equal(team.members.find((m: any) => m.sessionId === childId).parentAgent, "Main Agent");
+
+  // Cycles are rejected.
+  const cycle = await tool("link_subagent", { parentSessionId: childId, childSessionId: parent.id });
+  assert.equal(cycle.isError, true);
+  assert.match(cycle.text, /cycle/i);
+
+  const ls = (await tool("list_sessions", { project: "sub-app" })).data;
+  assert.equal(ls.sessions.find((s: any) => s.sessionId === parent.id).subagentCount, 3);
+  assert.equal(ls.sessions.find((s: any) => s.sessionId === childId).parentAgent, "Main Agent");
+  assert.equal(ls.sessions.find((s: any) => s.sessionId === childId).isSubagent, true);
 });
 
 test("push monitor notifies on approval, reply, ack, stale agent, completion and rate limit without replaying history", async () => {

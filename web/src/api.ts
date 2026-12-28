@@ -192,12 +192,27 @@ export const api = {
   addGoal: (
     token: string,
     slug: string,
-    input: { title: string; description?: string; swarm?: boolean; coordinatorSessionId?: string | null },
+    input: {
+      title: string;
+      description?: string;
+      priority?: "low" | "normal" | "high";
+      targetDate?: string;
+      checklist?: string[];
+      swarm?: boolean;
+      coordinatorSessionId?: string | null;
+    },
   ) =>
     request<AddGoalResponse>(token, `/api/projects/${encodeURIComponent(slug)}/goals`, {
       method: "POST",
       body: input,
     }),
+
+  requestAudit: (token: string, slug: string, sessionId?: string | null) =>
+    request<{ project: { slug: string; name: string }; sessionId: string; agent: string; messageId: string; auditTaskCount: number }>(
+      token,
+      `/api/projects/${encodeURIComponent(slug)}/audit/request`,
+      { method: "POST", body: sessionId ? { sessionId } : {} },
+    ),
 
   createProject: (
     token: string,

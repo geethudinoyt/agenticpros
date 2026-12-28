@@ -222,6 +222,17 @@ export function OverviewView({
   onConnect: () => void;
 }) {
   const { totals } = overview;
+  const auditRollup = overview.audit ?? {
+    auditedPercent: null,
+    projectsAudited: 0,
+    projectsTotal: totals.projects,
+    staleProjects: 0,
+    tasksDone: 0,
+    tasksTotal: 0,
+    overclaimed: 0,
+    lastAuditAt: null,
+    lastAuditor: null,
+  };
 
   if (totals.projects === 0) {
     return (
@@ -407,7 +418,7 @@ export function OverviewView({
         <Kpi
           label="Active sessions"
           value={String(overview.sessions.summary.active)}
-          sub={`${overview.sessions.summary.rateLimited} rate limited · ${overview.sessions.summary.working} working`}
+          sub={`${overview.sessions.summary.rateLimited} rate limited · ${overview.sessions.summary.working} working${overview.sessions.summary.subAgents ? ` · ${overview.sessions.summary.subAgents} sub-agent${overview.sessions.summary.subAgents === 1 ? "" : "s"}` : ""}`}
           icon={<IconBots size={16} />}
           tone={overview.sessions.summary.rateLimited > 0 ? "amber" : "accent"}
           visual={
@@ -421,6 +432,60 @@ export function OverviewView({
           }
         />
       </div>
+
+      <section
+        className={`card overview-audit ${auditRollup.auditedPercent === null ? "is-none" : auditRollup.staleProjects > 0 ? "is-stale" : "is-fresh"}`}
+        aria-label="Honest AI audit summary"
+        data-audit-audited={auditRollup.auditedPercent ?? ""}
+        data-audit-projects={auditRollup.projectsAudited}
+      >
+        <div className="oa-icon">
+          <IconShield size={16} />
+        </div>
+        <div className="oa-main">
+          <div className="oa-title">
+            <strong>Honest AI audit</strong>
+            {auditRollup.auditedPercent !== null ? (
+              <>
+                <span className="oa-score">{formatPct(auditRollup.auditedPercent)}% actually done</span>
+                <span className="oa-vs">vs {formatPct(totals.percent)}% claimed</span>
+                {auditRollup.auditedPercent < totals.percent - 0.05 && (
+                  <span className="oa-gap">-{formatPct(totals.percent - auditRollup.auditedPercent)} pts gap</span>
+                )}
+              </>
+            ) : (
+              <span className="oa-vs">
+                No project audited yet — claimed {formatPct(totals.percent)}% is not checked against reality. Open a project →
+                Honest AI audit to let an agent inspect the actual work.
+              </span>
+            )}
+          </div>
+          {auditRollup.auditedPercent !== null && (
+            <div className="oa-sub">
+              {auditRollup.projectsAudited}/{auditRollup.projectsTotal} projects audited
+              {auditRollup.staleProjects > 0 ? ` · ${auditRollup.staleProjects} stale` : ""} · {auditRollup.tasksDone}/
+              {auditRollup.tasksTotal} audited tasks really done
+              {auditRollup.overclaimed > 0 ? ` · ${auditRollup.overclaimed} over-claimed` : ""}
+              {auditRollup.lastAuditAt ? ` · last by ${auditRollup.lastAuditor} ${timeAgo(auditRollup.lastAuditAt)}` : ""}
+            </div>
+          )}
+          {auditRollup.auditedPercent !== null && (
+            <div className="oa-bar" title="Claimed (lavender) vs honest AI audit (green)">
+              <i className="claimed" style={{ width: `${Math.max(0, Math.min(100, totals.percent))}%` }} />
+              <i className="audited" style={{ width: `${Math.max(0, Math.min(100, auditRollup.auditedPercent))}%` }} />
+            </div>
+          )}
+        </div>
+        {sortedProjects.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm oa-btn"
+            onClick={() => onOpenProject(sortedProjects[0].project.slug)}
+          >
+            Open project audit <IconArrowRight size={12} />
+          </button>
+        )}
+      </section>
 
       <div className="overview-grid">
         <div className="stack">

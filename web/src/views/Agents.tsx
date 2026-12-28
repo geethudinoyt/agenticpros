@@ -51,7 +51,9 @@ export function AgentsView({
         <Kpi
           label="Live sessions"
           value={String(summary.total)}
-          sub={`${summary.active} active · ${summary.stale} stale check-in`}
+          sub={`${summary.active} active · ${summary.stale} stale check-in${
+            summary.subAgents ? ` · ${summary.subAgents} sub-agent${summary.subAgents === 1 ? "" : "s"}` : ""
+          }`}
           icon={<IconBots size={16} />}
           tone="accent"
           visual={
@@ -195,7 +197,7 @@ export function AgentsView({
             <h2 className="card-title">How sessions show up here</h2>
             <p className="card-sub">
               Built into the one-paste setup prompt — any MCP agent (or plain HTTP client) can use
-              these five tools.
+              these session tools.
             </p>
           </div>
         </div>
@@ -217,6 +219,10 @@ export function AgentsView({
             <p>Lets every agent see what other parallel sessions are doing before picking a task.</p>
           </div>
           <div>
+            <code>link_subagent</code>
+            <p>Links helper agents as sub-agents (or registers tracked sub-agent sessions) — they show nested here with sub-agent counts.</p>
+          </div>
+          <div>
             <code>end_session</code>
             <p>Closes the session with a short summary when the agent stops.</p>
           </div>
@@ -230,7 +236,10 @@ function SessionCard({ s, onOpenProject }: { s: SessionView; onOpenProject: (slu
   return (
           <article
             key={s.id}
-            className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""}`}
+            className={`card session-card sess-${s.status} ${s.isStale ? "is-stale" : ""} ${s.parentSessionId ? "is-subagent" : ""}`}
+            data-session={s.id}
+            data-subagent={s.parentSessionId ? "true" : "false"}
+            data-parent={s.parentSessionId ?? ""}
           >
             <div className="sess-avatar">
               <AgentAvatar name={s.agent} size={42} status={s.status} />
@@ -238,6 +247,19 @@ function SessionCard({ s, onOpenProject }: { s: SessionView; onOpenProject: (slu
             <div className="sess-main">
               <div className="sess-head">
                 <h3>{s.agent}</h3>
+                {s.parentSessionId && (
+                  <span className="sess-role-chip subagent" title={`Sub-agent session linked to ${s.parentAgent ?? s.parentSessionId}`}>
+                    ↳ Sub-agent{s.parentAgent ? ` of ${s.parentAgent}` : ""}
+                  </span>
+                )}
+                {s.subagentCount > 0 && (
+                  <span className="sess-role-chip parent" title={`${s.subagentCount} sub-agent session(s) linked to this agent`}>
+                    {s.subagentCount} sub-agent{s.subagentCount === 1 ? "" : "s"}
+                  </span>
+                )}
+                {!s.parentSessionId && s.role && s.role !== "member" && s.role !== "subagent" && (
+                  <span className="sess-role-chip">{s.role}</span>
+                )}
                 <span className={`sess-pill sess-pill-${s.status}`}>
                   {SESSION_STATUS_LABEL[s.status]}
                 </span>
