@@ -2,6 +2,8 @@
 
 One live view of what your coding agents actually shipped — across projects, across sessions, across harnesses.
 
+**Product site:** https://getcommandcenter.vercel.app (separate static landing page — source in `landing/`) · **Live dashboard:** https://agenticpros.vercel.app/
+
 The **website is only a viewer**: the Vercel-hosted dashboard finds a small **local engine** on your machine (`http://127.0.0.1:8787`) and connects automatically — no account, no token to paste. The engine holds the database, the MCP server and your tokens. Agents connect over **MCP** (or plain HTTP), report tasks and sessions, and the platform — never the agent — computes every percentage.
 
 ![Overview](docs/overview.png)
@@ -130,6 +132,20 @@ Security details:
 - CORS answers the Private Network Access preflight (`Access-Control-Request-Private-Network` → `Access-Control-Allow-Private-Network: true`).
 - If you use a custom dashboard domain, start the engine with `DASHBOARD_ORIGIN=https://your-domain.example`. If the hosted page gets blocked, it tells you this exact hint.
 - Use `?api=http://host:port` (persisted in localStorage as `cc_api`) to target another self-hosted engine. For a fixed API base at build time set `VITE_API_URL`; the token-paste form appears under "Already have a workspace token?" on the home page.
+
+---
+
+## Landing website (separate static site)
+
+The marketing landing page is its **own static website**, separate from the dashboard app: **https://getcommandcenter.vercel.app** (Vercel project `getcommandcenter`, source folder `landing/`).
+
+- Plain static HTML/CSS/JS — no framework, no build step, no analytics, no third-party requests; self-hosted fonts (Instrument Sans, Instrument Serif, JetBrains Mono — latin subsets, OFL).
+- Tells the whole product story in one scroll: hero + interactive command deck, supported-harness marquee, the reality gap, **Honest AI audit** (real AuditPanel screenshot, the prompt queued to the agent, verdict/rule/staleness/rollup facts), a 8-card feature bento, a 6-tab product tour with real screenshots, how progress is computed, phone + Android with APK download, a **searchable explorer of all 33 MCP tools** (category filters + `/` shortcut), install steps, privacy/architecture diagram, full spec sheet, FAQ and final CTA. The same content covers the complete product surface (33 tools, 83 harnesses, 21 auto-configured clients, 6 alert types, 45+ REST routes, CLI, spec sheet).
+- **One-click to the main app:** every "Open Command Center" button (nav, hero, mobile menu, tour, phone, install strip, final CTA, footer) links straight to **https://agenticpros.vercel.app/** in a new tab.
+- Interactive demos: **Claimed vs Audited** deck (toggle claims / run the auditing animation and watch the bars drop), **Approve / Deny / Replay** permission card, tour tabs (click + arrow/Home/End keys), tool search + category filters with an empty state, copy-to-clipboard commands with live-region announcements, count-up stats and an exclusive-open FAQ.
+- Design/A11y/Perf: dark "control room" theme with periwinkle/signal-green accents, editorial serif italics, pointer glow, scroll reveals, `prefers-reduced-motion` fallbacks, skip link, semantic landmarks, ARIA tabs/pressed states, focus-visible rings, 1200×630 OG card (`og.png`), canonical URL, JSON-LD, robots.txt, sitemap.xml. No horizontal overflow at 390px / 820px / 1440px.
+- Files: `landing/index.html`, `styles.css`, `app.js`, `assets/shots/*.webp` (real product screenshots captured from a throwaway demo engine — never the real workspace; tokens redacted), `assets/fonts/*`, `og.png`, `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`, `robots.txt`, `sitemap.xml`, `vercel.json` (static output + CSP/security headers + immutable caching for `/assets`).
+- Deploy: `cd landing && npx vercel deploy --prod` (static, no environment variables). Test: `npm run test:e2e:landing` (also runs first in `npm run test:e2e` and CI) — serves `landing/` locally and checks the HTML/link/asset/33-tool contract, desktop interactions, clipboard + one-click CTA (stubbed navigation to the main URL), mobile/tablet/menu layout, reduced motion and the skip link in real Chrome.
 
 ---
 
@@ -559,6 +575,7 @@ tests/            25 unit/integration tests: progress, full loop, create_project
                   stale agent, completion, rate limit; silent seed; no duplicate pushes), harness catalog (83 clients,
                   installable snippets, prompt coverage), stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
+                  landing.e2e.mjs (separate landing site: static HTML/link/asset/33-tool contract, hero claimed/audited deck + re-run animation, approval approve/deny/replay, clipboard copy + live region, one-click main-app CTA opens the stubbed main URL, tour tabs click + keyboard, tool category/search + "/" shortcut, FAQ accordion, count-up stats, lazy images, scroll spy, mobile 390px + tablet 820px layout/menu/overflow, reduced motion, skip link),
                   phone.e2e.mjs (pair modal QR code, manifest/icons/service worker, background keep-alive + test
                   alert, prompt from phone → wait_for_inbox → reply_message thread + ack_message → phone updates via SSE, goal composer from phone → POST /api/phone/goals,
                   secure-context system notifications: permission remembered, service worker ready, "System notifications
@@ -571,6 +588,11 @@ tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2
                   SSE live refresh, stale-agent health banner + recovery, pin/unpin project across reload, Team/swarm flow, Connect-page
                   83-client catalog, companion CLI status/prompt/messages/spawn/doctor), run-all.mjs; android.e2e.mjs (optional Android emulator/device e2e: install release APK, deep-link pair, foreground service, background native notifications for all six alert types with Approve/Deny actions, UI unpair, pairing-expired repair flow)
 Source: https://github.com/geethudinoyt/agenticpros
+landing/         separate static marketing website (plain HTML/CSS/JS, no build step) — live at https://getcommandcenter.vercel.app
+  index.html, styles.css, app.js  full product story, interactive audit deck + approval demo, 33-tool explorer, tour tabs, FAQ
+  assets/shots/*.webp             real product screenshots from a throwaway demo engine (tokens redacted; never the real workspace)
+  assets/fonts/*.woff2 + fonts.css  self-hosted Instrument Sans / Instrument Serif / JetBrains Mono (latin subsets, OFL)
+  og.png (1200x630), favicon.svg, favicon-32.png, apple-touch-icon.png, robots.txt, sitemap.xml, vercel.json (static + CSP/caching)
 web/vercel.json   build config + CSP/security headers
 docs/             screenshots
 ```
@@ -583,6 +605,7 @@ docs/             screenshots
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
 - **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@1.0.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 33 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
+- **Landing site:** live at **https://getcommandcenter.vercel.app** (separate static Vercel project `getcommandcenter`, folder `landing/`; its own CSP/security headers and immutable `/assets` caching). The "Open Command Center" buttons open the main dashboard at https://agenticpros.vercel.app/.
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.
 - **Trend charts use recorded snapshots**; fresh projects show a flat 0% line until their first plan/work. Demo seeding backdates local history for showcase only.

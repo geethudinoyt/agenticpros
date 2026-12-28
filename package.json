@@ -38,6 +38,7 @@
     "prepack": "npm run build --prefix web && npm run build",
     "test": "tsx --test tests/core.test.ts tests/wrapper.test.ts",
     "test:e2e": "node tests/e2e/run-all.mjs",
+    "test:e2e:landing": "node tests/e2e/landing.e2e.mjs",
     "test:e2e:phone": "node tests/e2e/phone.e2e.mjs",
     "test:e2e:desktop": "node tests/e2e/desktop.e2e.mjs",
     "typecheck": "tsc --noEmit",
