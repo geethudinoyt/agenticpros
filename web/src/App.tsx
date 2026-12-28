@@ -695,6 +695,13 @@ export default function App() {
           onCancel={handleCancelTask}
           onEdit={() => setEditOpen(true)}
           onConnect={() => navigate({ name: "connect" })}
+          onTeamChanged={async () => {
+            if (view.name === "project") {
+              await refreshDetail(view.slug);
+              void refreshOverview();
+            }
+          }}
+          onNotify={(kind, text) => setToast({ kind, text })}
         />
       );
     } else if (!exists) {

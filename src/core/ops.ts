@@ -8,3 +8,4 @@ export * from "./ops/overview.ts";
 export * from "./ops/sessions.ts";
 export * from "./ops/workspace.ts";
 export * from "./ops/messages.ts";
+export * from "./ops/team.ts";

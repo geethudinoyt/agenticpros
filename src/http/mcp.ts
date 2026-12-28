@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { OpsError, ackAgentMessage, addTask, blockTask, checkDecision, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, heartbeatSession, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, replyToAgentMessage, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
+import { OpsError, ackAgentMessage, addGoal, addTask, blockTask, checkDecision, claimNextTask, completeTask, createProject, endSession, getAgentInbox, getProjectDetail, getTeamView, handoffTask, heartbeatSession, joinTeam, listProjectSummaries, listSessionViews, postUpdate, registerSession, reopenTask, replyToAgentMessage, reportRateLimit, requestDecision, resolveProject, startTask, submitPlan, verifyTask, waitForAgentInbox, waitForDecision, type SessionView } from "../core/ops.ts";
 import { planGoalSchema, planTaskSchema, completeTaskSchema, evidenceSchema } from "../core/schemas.ts";
 import type { SqlStore } from "../store/sql-store.ts";
 
@@ -23,7 +23,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: "command-center", version: "0.8.0" };
+const SERVER_INFO = { name: "command-center", version: "0.9.0" };
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to Command Center, the source of truth for this project's goals, tasks and progress.",
@@ -34,6 +34,7 @@ export const MCP_INSTRUCTIONS = [
   "Call post_update for notable findings. Re-read get_project after user responses. Never mark work done that is not done, and never claim evidence you did not produce.",
   "User prompts from the dashboard or paired phone: the user can send you instructions at any time. Call get_inbox (pass project and your sessionId) at the start of every turn and before you stop; when you have nothing else to do and the user may send instructions, call wait_for_inbox (long-polls up to 120s and returns the moment a prompt arrives). Follow the prompt, then call ack_message with the messageId and a short note so the user sees it was handled — also report real progress with the normal task tools. Use reply_message on the messageId for interim progress notes or follow-up questions without closing the prompt (the user sees the thread on the dashboard and phone); ack_message after the work is done.",
   "Sessions & parallel agents: call register_session at session start (agent name/model, project, current taskId) and keep the returned sessionId. Call heartbeat_session when you start or switch tasks, when you resume, and at least every few minutes while working — including while you are running long shell commands, tests or builds (send status 'working') — so the user sees you as actively working instead of just connected. Call list_sessions before picking a task so parallel sessions do not duplicate each other's work. If an API rate limit or quota pauses you, call report_rate_limit (resetAt or retryAfterMinutes, window such as '5-hour window', and a short message) and stop cleanly; call heartbeat_session with status 'working' when you resume. Call end_session when you finish.",
+  "Team mode (several agents on one project): call join_team with project, sessionId and an optional role to join the project's team, and team_status to see the roster, coordinator, who owns which task and the ready task pool. Never start a task manually when a team exists: take work atomically with claim_next_task (it long-polls up to waitSeconds, default 0, max 120, and returns a runnable task or claimed:false). If a prompt says you are the team coordinator for a new user goal, break it into concrete tasks with add_task (goal = goalId) — do NOT call submit_plan when tasks/work already exist — tell the team with post_update, then claim_next_task yourself. Complete tasks with complete_task and real evidence. Use handoff_task to pass an in-progress task to a teammate (or omit toSessionId to return it to the pool). add_goal lets you record a new user goal as a separate goal; never duplicate tasks already owned by another session.",
 ].join("\n");
 
 const projectArg = z
@@ -152,6 +153,37 @@ const schemas = {
   reply_message: z.object({
     messageId: z.string().min(1).max(80).describe("The id of the prompt from get_inbox / wait_for_inbox."),
     body: z.string().min(1).max(2000).describe("Progress note, partial result or follow-up question shown in the prompt thread."),
+  }),
+  add_goal: z.object({
+    project: projectArg,
+    title: z.string().min(2).max(160).describe("Short goal title, e.g. 'Ship team onboarding'."),
+    description: z.string().max(2000).default("").describe("What done looks like, constraints, acceptance criteria."),
+  }),
+  join_team: z.object({
+    project: projectArg,
+    sessionId: z.string().min(1).max(80).optional().describe("Your sessionId (the wrapper fills this automatically)."),
+    role: z.string().max(40).optional().describe("Optional team role label, e.g. 'builder', 'reviewer', 'tester'. The first member becomes coordinator unless a role/coordinator exists."),
+  }),
+  team_status: z.object({
+    project: projectArg,
+  }),
+  claim_next_task: z.object({
+    project: projectArg,
+    sessionId: z.string().min(1).max(80).optional().describe("Your sessionId (the wrapper fills this automatically)."),
+    waitSeconds: z
+      .number()
+      .min(0)
+      .max(120)
+      .optional()
+      .describe("Long-poll up to this many seconds for a runnable task to appear (default 0 = return immediately). Use ~90 when a coordinator is still planning."),
+    goalId: z.string().max(60).optional().describe("Optional goal id filter — only claim tasks belonging to that goal."),
+  }),
+  handoff_task: z.object({
+    project: projectArg,
+    taskId: z.string().min(1).max(60).describe("The in-progress task to hand off or release."),
+    sessionId: z.string().min(1).max(80).optional().describe("Your sessionId (the wrapper fills this automatically)."),
+    toSessionId: z.string().min(1).max(80).optional().describe("Teammate sessionId to take over the task. Omit to return the task to the shared pool."),
+    note: z.string().max(500).optional().describe("Why the handoff / what is left to do."),
   }),
   register_session: z.object({
     agent: z
@@ -346,6 +378,31 @@ const TOOL_META: Array<{
     description:
       "List agent sessions in the workspace: who is working, on which project and task, status and any rate limits. Use it to coordinate with other parallel sessions.",
   },
+  {
+    name: "add_goal",
+    description:
+      "Add a new goal to a project without submitting a plan. Use this to record a goal the user asked for (or that you discovered) before creating tasks for it with add_task (goal = goal id). Works alongside existing goals/tasks.",
+  },
+  {
+    name: "join_team",
+    description:
+      "Join this project's agent team: moves your session onto the project, sets your role (optional) and returns the project brief, nextStep, open tasks and team roster. The first member becomes coordinator; if a prompt tells you that you are the coordinator, keep that role. Call once when a prompt asks you to work with a team on a project.",
+  },
+  {
+    name: "team_status",
+    description:
+      "See a project's team: coordinator, members (agent, status, role, current task), other live sessions on other projects, the ready task pool (unclaimed todo tasks whose dependencies are done) and task counts. Use it before claiming work so you never duplicate a task another session owns.",
+  },
+  {
+    name: "claim_next_task",
+    description:
+      "Atomically claim the next runnable task on a project for your session: picks a todo task whose dependencies are done (unowned first, then plan order), marks it in_progress with you as owner, links it to your session and returns its description + acceptance criteria. Long-polls up to waitSeconds (max 120) when no task is ready yet (e.g. while the coordinator is splitting a new goal). Returns claimed:false with a reason if nothing is available. When finished, call claim_next_task again for more work.",
+  },
+  {
+    name: "handoff_task",
+    description:
+      "Hand off an in-progress task to a teammate session (toSessionId; they get a prompt with the task + note and become owner), or omit toSessionId to return the task to the shared todo pool. Use when you are blocked, a better-suited teammate is free, or priorities changed. The receiving session must not already be working on another task.",
+  },
 ];
 
 function parseArgs<T extends z.ZodTypeAny>(schema: T, args: unknown): z.infer<T> {
@@ -404,14 +461,16 @@ function compactSession(s: SessionView) {
 
 async function agentView(ctx: McpContext, projectSlug: string | undefined) {
   const project = await resolveProject(ctx.store, ctx.workspaceId, projectSlug);
-  const [detail, sessionData] = await Promise.all([
+  const [detail, sessionData, team] = await Promise.all([
     getProjectDetail(ctx.store, ctx.workspaceId, project.slug),
     listSessionViews(ctx.store, ctx.workspaceId),
+    getTeamView(ctx.store, ctx.workspaceId, project.slug),
   ]);
   return {
     project: detail.project,
     progress: detail.progress,
     nextStep: detail.nextStep,
+    team,
     goals: detail.goals.map((g) => ({
       id: g.id,
       title: g.title,
@@ -609,6 +668,48 @@ async function runTool(
     case "reply_message": {
       const args = parseArgs(schemas.reply_message, rawArgs);
       return replyToAgentMessage(store, workspaceId, { messageId: args.messageId, body: args.body });
+    }
+    case "add_goal": {
+      const args = parseArgs(schemas.add_goal, rawArgs);
+      const result = await addGoal(store, workspaceId, args.project ?? "", {
+        title: args.title,
+        description: args.description,
+        swarm: false,
+        actor: "agent",
+      });
+      return {
+        goal: result.goal,
+        project: result.team.project,
+        nextStep: `Goal added with id "${result.goal.id}". Add tasks for it with add_task (goal: goal id), then claim_next_task for yourself or tell teammates via post_update.`,
+      };
+    }
+    case "join_team": {
+      const args = parseArgs(schemas.join_team, rawArgs);
+      return joinTeam(store, workspaceId, args.project ?? "", {
+        sessionId: args.sessionId ?? "",
+        role: args.role,
+      });
+    }
+    case "team_status": {
+      const args = parseArgs(schemas.team_status, rawArgs);
+      return getTeamView(store, workspaceId, args.project);
+    }
+    case "claim_next_task": {
+      const args = parseArgs(schemas.claim_next_task, rawArgs);
+      return claimNextTask(store, workspaceId, args.project ?? "", {
+        sessionId: args.sessionId ?? "",
+        waitSeconds: args.waitSeconds,
+        goalId: args.goalId ?? null,
+      });
+    }
+    case "handoff_task": {
+      const args = parseArgs(schemas.handoff_task, rawArgs);
+      return handoffTask(store, workspaceId, args.project ?? "", {
+        taskId: args.taskId,
+        fromSessionId: args.sessionId ?? null,
+        toSessionId: args.toSessionId ?? null,
+        note: args.note,
+      });
     }
     case "register_session": {
       const args = parseArgs(schemas.register_session, rawArgs);

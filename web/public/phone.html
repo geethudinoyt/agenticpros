@@ -107,6 +107,11 @@
   .msg-pill.delivered { color:#b3c0ff; background:rgba(165,180,255,.14); }
   .msg-pill.done { color:#7fdfb4; background:rgba(99,210,155,.14); }
   .notif-state { font-size:11px; line-height:1.5; color:#8b919c; margin:-4px 0 12px; }
+  .goal-input { width:100%; box-sizing:border-box; height:42px; margin:0 0 8px; padding:0 12px; border-radius:10px; border:1px solid #2a2d34; background:#11141a; color:#eef0f3; font:inherit; font-size:13px; outline:none; }
+  .goal-input:focus, .goal-text:focus { border-color:#4b5572; }
+  .goal-text { width:100%; box-sizing:border-box; min-height:52px; margin:0 0 8px; padding:10px 12px; border-radius:10px; border:1px solid #2a2d34; background:#11141a; color:#eef0f3; font:inherit; font-size:12.5px; line-height:1.45; resize:vertical; outline:none; }
+  .goal-check { display:flex; align-items:flex-start; gap:7px; margin:0 0 10px; font-size:11.5px; line-height:1.45; color:#9aa1ac; cursor:pointer; }
+  .goal-check input { margin-top:2px; accent-color:#a5b4ff; }
   .native-bar { border-color:#2b3350; background:linear-gradient(180deg,#141826,#101218); padding:14px 14px 12px; margin-bottom:12px; }
   .native-head { display:flex; align-items:flex-start; gap:10px; }
   .native-head strong { display:block; font-size:13px; color:#eef1ff; }
@@ -191,6 +196,17 @@
       </div>
       <div id="promptState" class="card-note" role="status"></div>
       <div id="promptList" style="margin-top:8px"></div>
+    </div>
+    <div class="card" id="goalCard">
+      <h2>Add a goal for the team</h2>
+      <select id="goalProject" class="prompt-select" aria-label="Goal project"></select>
+      <input id="goalTitle" class="goal-input" maxlength="160" placeholder="Goal title - e.g. Add Stripe subscriptions with tests" aria-label="Goal title" />
+      <textarea id="goalDesc" class="goal-text" placeholder="Details / acceptance criteria (optional)" aria-label="Goal details"></textarea>
+      <label class="goal-check"><input type="checkbox" id="goalSwarm" checked /> <span>Dispatch team: the coordinator splits it into tasks, teammates claim them automatically</span></label>
+      <div class="prompt-row">
+        <button id="goalSend" class="btn primary">Add goal &amp; assign team</button>
+      </div>
+      <div id="goalState" class="card-note" role="status"></div>
     </div>
     <div id="alertsHere"></div>
     <div id="content"></div>
@@ -559,6 +575,24 @@
     $("promptList").innerHTML = html;
   }
 
+  /* --------------------------- goals from the phone ------------------------- */
+  function renderGoal(s) {
+    var sel = $("goalProject");
+    if (!sel) return;
+    var prev = sel.value;
+    var opts = "";
+    (s.projects || []).forEach(function (p) {
+      opts += '<option value="' + esc(p.slug) + '">' + esc(p.name) + '</option>';
+    });
+    if (!opts) opts = '<option value="">No projects yet</option>';
+    sel.innerHTML = opts;
+    var match = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === prev) { match = true; break; }
+    }
+    if (match) sel.value = prev;
+  }
+
   /* ---------------------- fast updates: phone SSE stream -------------------- */
   function stopStream() {
     streamConnected = false;
@@ -699,6 +733,7 @@
     }
     $("content").innerHTML = html;
     renderPrompt(s);
+    renderGoal(s);
   }
 
   /* ------------------------- native Android app bar ------------------------- */
@@ -861,6 +896,34 @@
       });
   });
   $("promptRefresh").addEventListener("click", function () { if (pollTimer) clearTimeout(pollTimer); poll(); });
+  $("goalSend").addEventListener("click", function () {
+    var title = $("goalTitle").value.trim();
+    if (title.length < 2) { $("goalTitle").focus(); return; }
+    var project = $("goalProject").value;
+    if (!project) { $("goalState").textContent = "Create a project first, then add a goal."; return; }
+    var swarm = $("goalSwarm").checked;
+    $("goalSend").disabled = true;
+    $("goalState").textContent = "Adding goal" + (swarm ? " and assigning the team" : "") + "...";
+    api("/api/phone/goals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: project, title: title, description: $("goalDesc").value.trim(), swarm: swarm }) })
+      .then(function (r) {
+        $("goalSend").disabled = false;
+        $("goalTitle").value = "";
+        $("goalDesc").value = "";
+        var msg = r.dispatched > 0
+          ? "Goal added - dispatched to " + r.dispatched + " agent" + (r.dispatched === 1 ? "" : "s") + (r.coordinatorAgent ? ", coordinator " + r.coordinatorAgent : "") + (r.autoGathered ? " (all live sessions gathered)" : "")
+          : "Goal added" + (swarm ? " - connect a live agent to dispatch it to the team" : "");
+        $("goalState").textContent = msg;
+        if (pollTimer) clearTimeout(pollTimer);
+        poll();
+      })
+      .catch(function (err) {
+        $("goalSend").disabled = false;
+        $("goalState").textContent = "Could not add goal: " + ((err && err.message) || String(err));
+      });
+  });
+  $("goalSwarm").addEventListener("change", function () {
+    $("goalSend").textContent = $("goalSwarm").checked ? "Add goal & assign team" : "Add goal";
+  });
   document.querySelector(".quick-row").addEventListener("click", function (e) {
     var b = e.target && e.target.closest ? e.target.closest(".quick-chip") : null;
     if (!b) return;

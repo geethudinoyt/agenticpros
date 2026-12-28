@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
 
     public static final String ACTION_REPAIR = "dev.agenticpros.commandcenter.action.REPAIR";
     private static final int REQ_NOTIF = 41;
-    private static final String APP_VERSION = "0.8.0";
+    private static final String APP_VERSION = "0.9.0";
 
     private SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());

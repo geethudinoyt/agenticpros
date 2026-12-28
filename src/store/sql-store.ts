@@ -77,6 +77,7 @@ function mapGoal(r: Row): Goal {
     description: str(r.description),
     weight: num(r.weight, 1),
     position: num(r.position, 0),
+    source: str(r.source) === "user" ? "user" : "plan",
     createdAt: str(r.created_at),
   };
 }
@@ -428,9 +429,9 @@ export class SqlStore {
     await this.driver.run(`DELETE FROM tasks WHERE project_id = ?`, [projectId]);
     for (const g of goals) {
       await this.driver.run(
-        `INSERT INTO goals (id, project_id, title, description, weight, position, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.createdAt],
+        `INSERT INTO goals (id, project_id, title, description, weight, position, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.createdAt],
       );
     }
     for (const t of tasks) {
@@ -493,6 +494,24 @@ export class SqlStore {
       [projectId],
     );
     return rows.map(mapGoal);
+  }
+
+  async insertGoal(g: Goal): Promise<Goal> {
+    await this.driver.run(
+      `INSERT INTO goals (id, project_id, title, description, weight, position, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [g.id, g.projectId, g.title, g.description, g.weight, g.position, g.source, g.createdAt],
+    );
+    return g;
+  }
+
+  /** Atomically take a todo task for an agent. Returns false when another session claimed it first. */
+  async claimTask(taskId: string, owner: string, at: string): Promise<boolean> {
+    const res = await this.driver.run(
+      `UPDATE tasks SET status = 'in_progress', owner = ?, updated_at = ? WHERE id = ? AND status = 'todo'`,
+      [owner, at, taskId],
+    );
+    return res.changes === 1;
   }
 
   async listTasks(projectId: string): Promise<Task[]> {
@@ -689,6 +708,64 @@ export class SqlStore {
     return rows.map(mapAgentMessageReply);
   }
 
+  /* --------------------------------- teams ---------------------------------- */
+
+  async getTeamSettings(
+    projectId: string,
+  ): Promise<{ teamMode: boolean; coordinatorSessionId: string; updatedAt: string } | null> {
+    const row = await this.driver.get<Row>(`SELECT * FROM project_team_settings WHERE project_id = ?`, [projectId]);
+    if (!row) return null;
+    return {
+      teamMode: num(row.team_mode) === 1,
+      coordinatorSessionId: str(row.coordinator_session_id),
+      updatedAt: str(row.updated_at),
+    };
+  }
+
+  async setTeamSettings(
+    projectId: string,
+    settings: { teamMode: boolean; coordinatorSessionId: string },
+    at: string,
+  ): Promise<void> {
+    await this.driver.run(
+      `INSERT INTO project_team_settings (project_id, team_mode, coordinator_session_id, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET
+         team_mode = excluded.team_mode,
+         coordinator_session_id = excluded.coordinator_session_id,
+         updated_at = excluded.updated_at`,
+      [projectId, settings.teamMode ? 1 : 0, settings.coordinatorSessionId, at],
+    );
+  }
+
+  async listTeamMembers(projectId: string): Promise<Array<{ sessionId: string; role: string; joinedAt: string }>> {
+    const rows = await this.driver.all<Row>(
+      `SELECT session_id, role, joined_at FROM project_team_members WHERE project_id = ? ORDER BY joined_at ASC`,
+      [projectId],
+    );
+    return rows.map((r) => ({ sessionId: str(r.session_id), role: str(r.role), joinedAt: str(r.joined_at) }));
+  }
+
+  async setTeamMember(projectId: string, sessionId: string, role: string, at: string): Promise<void> {
+    await this.driver.run(
+      `INSERT INTO project_team_members (project_id, session_id, role, joined_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id, session_id) DO UPDATE SET role = excluded.role`,
+      [projectId, sessionId, role, at],
+    );
+  }
+
+  async deleteTeamMember(projectId: string, sessionId: string): Promise<void> {
+    await this.driver.run(`DELETE FROM project_team_members WHERE project_id = ? AND session_id = ?`, [
+      projectId,
+      sessionId,
+    ]);
+  }
+
+  async deleteTeamMembersForSession(sessionId: string): Promise<void> {
+    await this.driver.run(`DELETE FROM project_team_members WHERE session_id = ?`, [sessionId]);
+  }
+
   /** Cheap fingerprint of everything the dashboard shows, for SSE refreshes. */
   async workspaceRevision(workspaceId: string): Promise<string> {
     const row = await this.driver.get<Record<string, unknown>>(
@@ -785,6 +862,8 @@ export class SqlStore {
       "decisions",
       "progress_snapshots",
       "agent_sessions",
+      "project_team_settings",
+      "project_team_members",
     ]) {
       await this.driver.run(`DELETE FROM ${table} WHERE project_id = ?`, [id]);
     }

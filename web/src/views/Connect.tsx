@@ -324,14 +324,14 @@ export function ConnectView({
             <div className="card-head card-head-tight">
               <div>
                 <h2 className="card-title">MCP tools exposed</h2>
-                <p className="card-sub">24 tools - the same for every harness.</p>
+                <p className="card-sub">29 tools - the same for every harness.</p>
               </div>
             </div>
             <div className="tool-grid">
               {[
                 ["list_projects", "All projects + progress"],
                 ["create_project", "Create a project + brief"],
-                ["get_project", "Brief, goals, tasks, nextStep + sessions"],
+                ["get_project", "Brief, goals, tasks, nextStep, sessions + team"],
                 ["get_progress", "Compact numbers"],
                 ["submit_plan", "Goals + weighted tasks"],
                 ["add_task", "Add discovered work"],
@@ -353,6 +353,11 @@ export function ConnectView({
                 ["report_rate_limit", "Pause notice + reset time"],
                 ["end_session", "Close the session"],
                 ["list_sessions", "See what other agents do"],
+                ["add_goal", "Add a goal without resetting the plan"],
+                ["join_team", "Join this project's agent team"],
+                ["team_status", "Roster, coordinator, ready task pool"],
+                ["claim_next_task", "Atomically take the next runnable task"],
+                ["handoff_task", "Pass a task to a teammate or the pool"],
               ].map(([name, desc]) => (
                 <div className="tool-item" key={name}>
                   <code>{name}</code>

@@ -506,8 +506,16 @@ async function handleLine(line: string): Promise<void> {
     if (toolName === "report_rate_limit" && !toolArgs.sessionId && sessionId) {
       forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
     }
-    // Inbox tools are session-aware: fill the wrapper's session so prompts sent to this session arrive.
-    if ((toolName === "get_inbox" || toolName === "wait_for_inbox") && !toolArgs.sessionId && sessionId) {
+    // Session-aware tools: fill the wrapper's session so inbox prompts and team work attach to it.
+    if (
+      (toolName === "get_inbox" ||
+        toolName === "wait_for_inbox" ||
+        toolName === "join_team" ||
+        toolName === "claim_next_task" ||
+        toolName === "handoff_task") &&
+      !toolArgs.sessionId &&
+      sessionId
+    ) {
       forwardMessage = { ...message, params: { ...params, arguments: { ...toolArgs, sessionId } } };
     }
     try {

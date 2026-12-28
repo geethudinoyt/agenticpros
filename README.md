@@ -10,13 +10,14 @@ The **website is only a viewer**: the Vercel-hosted dashboard finds a small **lo
 - **Agents** — every live MCP session, what it is working on, when it last checked in, and any **rate-limit pause** with reset time and quota window.
 - **Phone companion** — pair an Android phone from the dashboard and get the same live view, **approve agent requests from the phone** (the waiting agent continues immediately), **send prompts to your agents** (all / project / session, with quick-reply chips and a reply thread), and get chime/vibrate/banner alerts when an agent needs you or a project reaches 100% — plus real **system notifications and closed-tab Web Push** over HTTPS.
 - **Android app (optional, fully local)** — a 46 KB native companion (`android/`, Java, zero third-party deps) that pairs with the same engine and keeps a quiet **foreground service** watching it every 3 s, so **native notifications arrive with the app in the background or closed**: approvals with **Approve / Deny actions right on the notification**, agent replies, acks, 100% projects, rate limits and stalled agents. WebView renders the same phone page with an in-app Android control card (pause / resume watching, notification permission, unpair), handles `commandcenter://pair?...` deep links, and shows a branded offline screen with Retry when the laptop is asleep.
+- **Teams, goals & swarm mode** — for vibe-coding with many agents at once: **Gather all live sessions into one project**, **add a goal for the team** (dashboard or phone) and the engine dispatches a **coordinator + workers** automatically. The coordinator splits the goal into tasks; teammates call `claim_next_task` (atomic SQLite claim + long-poll while planning) and divide the work among themselves, handing tasks off with `handoff_task`. User-added goals survive `submit_plan`.
 - **The rest** — Overview with delivery trend chart, Projects, Needs input inbox, Activity table, and the **one-paste agent setup prompt**.
 
 ```
 ┌─────────────────────────────┐   MCP / JSON-RPC over HTTP   ┌─────────────────────────────────┐
 │ Claude Code · OpenCode      │ ───────────────────────────▶ │  Local engine (your machine)     │
 │ Codex · Antigravity · any   │                              │  127.0.0.1:8787 (LAN for phone)  │
-│ future MCP agent            │ ◀─────────────────────────── │  /mcp  MCP server (24 tools)     │
+│ future MCP agent            │ ◀─────────────────────────── │  /mcp  MCP server (29 tools)     │
 └─────────────────────────────┘                              │  /api  REST API + SSE + alerts  │
 ┌─────────────────────────────┐   fetches localhost, auto    │  /phone paired phone companion   │
 │ Dashboard (Vercel or /app/) │ ───────────────────────────▶ │  /app  built dashboard (offline) │
@@ -72,7 +73,7 @@ npm run build          # dist/mcp.mjs, dist/local.mjs, dist/bridge.mjs (+ web bu
 # from a local checkout (works now)
 claude mcp add command-center -- node /absolute/path/to/command-center/dist/mcp.mjs
 
-# from npm (published as command-center-agent-mcp@0.8.0)
+# from npm (published as command-center-agent-mcp@0.9.0)
 claude mcp add command-center -- npx -y command-center-agent-mcp
 ```
 
@@ -137,10 +138,10 @@ Security details:
 | **Overview** | Rate-limit banner when an agent is paused, "Hand off to an agent" prompt strip, 5 **visual KPIs** (projects with status stack, claimed progress sparkline, verified bar, attention chips, live-session avatars), **delivery-progress line chart** with 7/14/30/90-day range selector and hover tooltip, **project cards with a progress ring, per-goal mini bars, trend sparkline and claimed/verified split**, "Agents now" live sessions with agent avatars, pending decisions, blocked tasks, 14-day activity bars (hover for daily details), recent activity. Live SSE updates arrive in ~0.3 s (polling stays as fallback). |
 | **Progresses** | Overall weighted ring + bar plus a card per project sorted active → planning → complete: project ring, large segmented bar (verified / claimed-only / remaining) with **hover breakdown in percentages and points**, session chips, task counts, blocked/pending flags, and a bar per goal. |
 | **Agents** | Session KPIs with visuals (live-session avatars, working equalizer, rate-limit countdown, connected/waiting chips), rate-limit banner, every live session card with avatar + status dot, project/task/note, heartbeat and active duration, a big **"—until reset" countdown** for paused agents, stale check-in hint, and an amber **"Progress has stopped because of rate limiting. Resumes at 18:42 (in 2h 18m) · 5-hour window"** panel. An open agent whose MCP is reachable but has not called a Command Center tool recently is shown as **Connected** (not "Idle"), and turns **Working** again on the next tool call or heartbeat. Quiet connected sessions without a project are collapsed under a **"N connected sessions without a project (quiet)"** toggle so they don't bury real work. A **health banner** ("N agents stopped checking in") appears for working/waiting agents silent for over 5 minutes with agent, project and last check-in, and clears on the next heartbeat. Also explains the five session tools. |
-| **Project** | **Prompt the agents** card (composer that sends an instruction to this project's agents through the same inbox as the phone, with recent prompts showing *Waiting for agent → Delivered → Acked* + the agent's note; structured `reply_message` updates appear as an inline **Agent replied** thread above the final note), **Copy task prompt** button (builds a state-aware handoff prompt for starting another agent session on this project: project slug, platform numbers, nextStep, open tasks, multi-session etiquette), Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
+| **Project** | **Team panel** (roster with coordinator + role chips, **Gather all live sessions**, **Add agents** modal, per-agent **Prompt**, ready task pool, create/remove/lead actions, **Add a goal for the team** with Swarm dispatch), **Prompt the agents** card (composer that sends to the whole project team or one selected member through the same inbox as the phone, with recent prompts showing *Waiting for agent → Delivered → Acked* + the agent's note; structured `reply_message` updates appear as an inline **Agent replied** thread above the final note; user goals appear under *Awaiting breakdown* until tasks exist), **Copy task prompt** button (builds a state-aware handoff prompt for starting another agent session on this project: project slug, platform numbers, nextStep, open tasks, multi-session etiquette), Edit modal (name, brief, local repo path for evidence checks, delete), brief, pending decisions, rate-limit banner, **agents-on-this-project strip** with avatars, completion ring, per-project trend chart, **List / Board toggle** (Kanban board with columns To do · In progress · Blocked · Claimed · Verified · Cancelled and Mark verified on cards), **clickable Task mix bars** — click *To do* (or any status) to filter the list/board to exactly those tasks with a "Showing To do tasks · N of M · Show all tasks" bar, goals with their own ring and tasks/acceptance/evidence/owner/estimates/dependency chips, **Mark verified** (evidence-checked), **Cancel task**, activity timeline, Export plan JSON. |
 | **Needs input** | Inbox of every permission / decision / question across projects, plus blocked tasks. |
 | **Activity** | Cross-project event table (time, type, project, detail, actor), **full-text search** (`?q=` over message, type, actor, project, task; debounced input), **saved filter chips** (name and save the current project + type + search as a chip; the last filter is restored when you return; Clear filters), project/type filters including **Sessions & rate limits**, **offset pagination + Load older events**, refresh, Export CSV. |
-| **Connect agents** | One-paste setup prompt + **harness picker for 83 MCP clients** (search + grouped chips, docs-verified): *terminal agents* — Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, **Kimi Code CLI, Mistral Vibe, iFlow CLI, Grok CLI (xAI), OpenHands**; *AI IDEs* — Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, **JetBrains AI Assistant (IntelliJ/PyCharm/WebStorm/…), Visual Studio (Copilot), Xcode 26, Eclipse (Copilot)**; *VS Code extensions* — Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI); *platforms* — **GitHub Copilot coding agent (cloud), Devin (cloud)**; *chat & assistant apps* — **Claude Desktop, LM Studio, Jan, Cherry Studio, Chatbox, 5ire, Witsy, LibreChat, LobeChat/LobeHub, AnythingLLM, Open WebUI (via mcpo), Raycast, MCPHost, BoltAI, DeepChat, TypingMind, Msty, Enconvo, ChatMCP, FLUJO, HyperChat, NextChat, eechat, Dolphin-MCP, … (30+ chat/assistant apps in all)**; plus generic stdio and remote HTTP. Each entry shows where its config lives, how to add the server, a copy-ready stdio snippet (and remote HTTP where supported), notes/version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **24 tools**. |
+| **Connect agents** | One-paste setup prompt + **harness picker for 83 MCP clients** (search + grouped chips, docs-verified): *terminal agents* — Claude Code, OpenCode, OpenAI Codex CLI, Gemini CLI, Qwen Code, Qoder, Devin CLI, Command Code, Hermes Agent, Amp, Goose, Crush, Factory Droid, **Kimi Code CLI, Mistral Vibe, iFlow CLI, Grok CLI (xAI), OpenHands**; *AI IDEs* — Google Antigravity, Cursor, Windsurf, Zed, Kiro, Trae, JetBrains Junie, **JetBrains AI Assistant (IntelliJ/PyCharm/WebStorm/…), Visual Studio (Copilot), Xcode 26, Eclipse (Copilot)**; *VS Code extensions* — Kilo Code, Cline, Roo Code, Continue, GitHub Copilot (VS Code + CLI); *platforms* — **GitHub Copilot coding agent (cloud), Devin (cloud)**; *chat & assistant apps* — **Claude Desktop, LM Studio, Jan, Cherry Studio, Chatbox, 5ire, Witsy, LibreChat, LobeChat/LobeHub, AnythingLLM, Open WebUI (via mcpo), Raycast, MCPHost, BoltAI, DeepChat, TypingMind, Msty, Enconvo, ChatMCP, FLUJO, HyperChat, NextChat, eechat, Dolphin-MCP, … (30+ chat/assistant apps in all)**; plus generic stdio and remote HTTP. Each entry shows where its config lives, how to add the server, a copy-ready stdio snippet (and remote HTTP where supported), notes/version caveats and a docs link. Plus endpoint/token, task prompt per project, loop steps, enforced rules, **29 tools**. |
 | **Top bar / sidebar** | **Live** connection chip, **Jump to… command palette (`Ctrl K`)** for views, projects, tasks and actions, project **and task** search in the sidebar (debounced `/api/search`), **Pair phone** chip, **Copy agent prompt** chip, nav (Overview, Progresses, Agents, Needs input, Activity, Connect agents), live per-project progress bars and badges, **pinned projects** (star button on any sidebar project or project header keeps it on top across reloads), "N waiting for you". **No profile/avatar.** |
 | **First visit** | With no agents connected yet, opening the dashboard shows a **"Connect your first AI agent"** modal: copy the one-paste setup prompt (works for any agent/IDE), jump to per-harness setup, or dismiss. Dismissal is remembered per browser; the top-bar **Copy agent prompt** chip and Overview hand-off strip stay available. |
 
@@ -202,6 +203,7 @@ Click **Pair phone** in the dashboard top bar. The modal shows a **QR code** plu
 - **Live view — fast**: overall %, claimed vs verified, progress per project, agents and what each is working on, pending approvals, rate-limit banners, latest activity. The page subscribes to **`/api/phone/stream`** (SSE revision stream, 600 ms tick) so state changes (new prompt, approval, ack, completion) arrive in a fraction of a second, with a polling fallback every 2.5–8 s.
 - **Approve from the phone**: permission / decision / question cards become buttons (Approve, Deny, Send answer). The agent that called `request_permission` and then `wait_for_decision` gets the answer **the moment you tap** and continues.
 - **Send prompts to your agents (remote control)**: the **Send a prompt to your agents** card lets you pick a target — *All agents (workspace)*, a specific *Project*, or a specific *Agent session* — write an instruction (or tap a **quick-reply chip**: Continue · Status summary · Run tests · Commit & report · Pause to prefill it) and send it. Agents receive it through the new MCP tools **`get_inbox` / `wait_for_inbox`** (long-poll, returns the moment you send) post interim updates with **`reply_message`** (shown as an *Agent replied* thread on the phone and dashboard, and as a `Agent replied` activity event), and confirm with **`ack_message`** (optional note). The prompt card shows each message as *Waiting for agent → Delivered → Acked* with the agent's note; when an agent acks, the phone chimes **"Agent acknowledged your prompt"**. Every prompt is recorded in the project activity feed (`Prompt sent` / `Prompt acknowledged`).
+- **Add a goal for the team from the phone**: the **Add a goal for the team** card picks a project, takes a goal title + details, and (with **Dispatch team** checked) calls `POST /api/phone/goals` — the goal is saved and the project team is dispatched immediately (coordinator + workers get their prompts; if the project has no team yet, all live sessions are gathered into it first). The phone shows who the coordinator is and how many agents were dispatched.
 - **Alerts**: a chime (Web Audio), vibration and an in-page banner fire when a new agent request arrives, a rate-limit pause is reported, or a project reaches **100 % complete**. There is a **Send test alert** button, and the browser tab title shows the unread count while the tab is in the background.
 - **System notifications with an explicit permission + test**: on HTTPS or `localhost` the page registers `/phone-sw.js`, shows a **“System notifications are off — tap Enable system notifications…”** status and a **🔔 Enable system notifications** button (and the same permission request runs inside **Enable alerts**). The browser asks once and remembers the choice; once granted, the status changes to **“System notifications: on”** and a **“System notifications are activated”** test notification is sent immediately. If the permission is blocked, the status explains how to re-enable it. If the page is opened over plain Wi-Fi HTTP (insecure context) the status explains that system notifications need HTTPS/localhost and that sound + vibration + banners are still active. Over HTTPS, granting permission also subscribes this phone to **Web Push** for closed-tab alerts (next section).
 - **Doom-scroll safe (background keep-alive)**: once alerts are on, the page plays a looping *inaudible* audio buffer so Chrome keeps the tab "audible" and does not freeze/throttle it — switch to Instagram or any other app and alerts still chime and the live view keeps updating, as long as the tab stays open. On plain Wi-Fi HTTP this runs entirely on your laptop's engine and the phone's browser; over HTTPS, background Web Push (next bullet) takes over when the tab is closed.
@@ -229,8 +231,8 @@ The browser phone page needs the tab open on plain Wi-Fi HTTP. The native app is
 
 **What it does**
 
-- **Pair in seconds**: open **Pair phone** in the dashboard, install the APK from the GitHub release (`v0.8.0` → `CommandCenter-android-0.8.0.apk`), then tap the Android app deep link (`commandcenter://pair?base=...&code=...`) or enter the engine URL + 6-character code. On an emulator use `http://10.0.2.2:8787` (or `adb reverse tcp:8787 tcp:8787` and `http://127.0.0.1:8787`).
-- **Same phone page, native shell**: the app renders `/phone` in a hardened WebView (same-origin navigation only, external links open the browser) and reads the phone token from private app prefs through a small JS bridge (`CCNative`) instead of browser storage. A native **Android app 0.8.0** card inside the page shows background watching status and has **Pause watching / Resume watching**, **Enable notifications** and **Unpair app** (two-tap confirm).
+- **Pair in seconds**: open **Pair phone** in the dashboard, install the APK from the GitHub release (`v0.9.0` → `CommandCenter-android-0.9.0.apk`), then tap the Android app deep link (`commandcenter://pair?base=...&code=...`) or enter the engine URL + 6-character code. On an emulator use `http://10.0.2.2:8787` (or `adb reverse tcp:8787 tcp:8787` and `http://127.0.0.1:8787`).
+- **Same phone page, native shell**: the app renders `/phone` in a hardened WebView (same-origin navigation only, external links open the browser) and reads the phone token from private app prefs through a small JS bridge (`CCNative`) instead of browser storage. A native **Android app 0.9.0** card inside the page shows background watching status and has **Pause watching / Resume watching**, **Enable notifications** and **Unpair app** (two-tap confirm).
 - **Native alert types** — compared against a persisted snapshot every 3 s, so nothing is replayed after a restart:
   - agent needs your input (permission requests show **Approve** and **Deny** actions directly on the notification — tapping one resolves the decision via the engine and the waiting agent continues; questions open the app),
   - agent replied (`reply_message` thread note), agent acknowledged your prompt (with its note),
@@ -257,6 +259,56 @@ Release builds use a local key when `android/keystore.properties` exists (`store
 
 ```bash
 ANDROID_SERIAL=emulator-5554 node tests/e2e/android.e2e.mjs   # optional; needs a booted emulator/device
+```
+
+---
+
+## Teams, goals & swarm mode (many agents, one project)
+
+Vibe-coding with several agents usually means telling each one what to do and keeping them out of each other's way. Team mode turns that into one flow: **put every live agent on one project, type the goal, and let them divide the tasks.**
+
+**1. Gather every agent into one project**
+
+- On the Project page the **Team** panel lists live sessions on the project with their role, status, current task, last check-in and the ready task pool. **Gather all N live sessions** moves every other live session (unassigned or mid-work on another project) onto this project in one click; **Add agents** lets you pick individual sessions.
+- Moving a session releases any in-progress task it held on its old project back to that project's todo pool (and logs `Returned to pool: …`), so nothing is lost or left orphaned. The first member becomes **coordinator**; use **Lead** / **Remove** / **Swarm mode** toggle on the panel (or `POST /team/mode`, `/team/assign`, `/team/remove`).
+- Sessions stay ordinary MCP sessions: `join_team` (project, sessionId, role) does the same from an agent, and `team_status` returns coordinator, members, other live sessions, ready tasks and task counts.
+
+**2. Add a goal — from the dashboard or the phone**
+
+- **Dashboard:** the **Add a goal for the team** box in the Team panel (goal title + details). With **Dispatch team** checked (default) one click adds the goal and dispatches the team; unchecked adds the goal only. **Phone:** the **Add a goal for the team** card does the same remotely through `POST /api/phone/goals`. **Agents:** the `add_goal` MCP tool records a goal discovered during work.
+- User goals are first-class (`goals.source = "user"`). They survive a later `submit_plan` (which only replaces plan goals), and a plan goal with the same title reuses the user goal instead of duplicating it. Goals with no tasks yet are shown under **Awaiting breakdown** in the Team panel.
+
+**3. The team divides the work by itself**
+
+When a goal is dispatched, the engine queues targeted prompts (session-specific, not broadcast):
+
+- **Coordinator prompt** — names the goal id, project and team; tells the coordinator to call `get_project`, break the goal into 2–8 small non-overlapping tasks with `add_task` (`goal: <goal id>`, description, acceptance criteria, weight), **not** to call `submit_plan` once work exists, then `post_update` the plan and `claim_next_task` for themselves.
+- **Worker prompts** — every other team member is told the coordinator is splitting the goal and to call **`claim_next_task` with `waitSeconds: 90`**: it long-polls while tasks are being created and returns the moment a runnable task exists.
+
+`claim_next_task` is the heart of the division of labour:
+
+- picks a `todo` task whose dependencies are finished (unowned first, then plan order; optional `goalId` filter),
+- claims it **atomically** with a conditional SQLite `UPDATE … WHERE status = 'todo'` (two agents can never take the same task), sets the owner, links the task to the session, heartbeats the session as working, logs `task_started`, and returns the task description + acceptance criteria + next steps,
+- if you already hold an in-progress task it returns `alreadyClaimed: true` with that task instead of taking a second one,
+- when nothing is ready it waits up to `waitSeconds` (max 120) and then returns `claimed: false` with a concrete reason (`no_tasks`, `tasks_blocked`, `nothing_todo`, …).
+
+After finishing, the agent calls `complete_task` with evidence and then `claim_next_task` again; blocked or mis-prioritised work goes to a teammate with **`handoff_task`** (`toSessionId` → ownership moves, the target gets a prompt with the handoff note, the busy-target guard returns 409) or back to the pool (omit `toSessionId`). `team_status` / `get_project.team` show who owns what at any time. Activity records `goal_added`, `team_gathered`, `team_joined`, `team_dispatched`, `task_started` (claimed), `task_handed_off`, `task_released`, `task_reopened` (released by move/remove).
+
+**4. Control the team while it works**
+
+- The Project **Prompt the agents** composer now has a target selector: send to **All agents on this project** or to one teammate (for example, the coordinator). The Team panel's **Prompt** button pre-selects that agent. Prompts land in the agent inbox and show delivery + ack state, same as the phone.
+- **Swarm mode** can be toggled on/off from the Team panel; with it on, the Team panel gets the *Swarm mode* pill and new goals keep dispatching automatically. If a project has no team when a swarm goal is added, **all live sessions are auto-gathered** first (`autoGathered: true`).
+- If no agent is connected at all, the goal is still saved and the UI tells you to connect an agent.
+
+```text
+Dashboard / phone:  Add goal "Ship team chat"  [Dispatch team ✓]
+        │  POST /api/projects/:slug/goals  (or /api/phone/goals)
+        ▼
+Engine: add goal → ensure team (auto-gather if empty) → pick coordinator → queue prompts
+        ├── coordinator: add_task × N (goal = goalId) → claim_next_task
+        └── workers:     claim_next_task(waitSeconds 90) ──long-poll──▶ atomic claim
+Agents: work → heartbeat → complete_task(evidence) → claim_next_task again …
+        └── handoff_task(toSessionId) or release to pool when blocked
 ```
 
 ---
@@ -299,11 +351,11 @@ command-center doctor                 # check node version, engine reachability,
 
 ---
 
-## MCP tools (24)
+## MCP tools (29)
 
-`list_projects`, `create_project`, `get_project`, `get_progress`, `submit_plan`, `add_task`, `start_task`, `complete_task`, `verify_task`, `block_task`, `reopen_task`, `post_update`, `request_permission`, `check_decision`, `wait_for_decision`, `get_inbox`, `wait_for_inbox`, `reply_message`, `ack_message`, `register_session`, `heartbeat_session`, `report_rate_limit`, `end_session`, `list_sessions`.
+`list_projects`, `create_project`, `get_project`, `get_progress`, `submit_plan`, `add_task`, `start_task`, `complete_task`, `verify_task`, `block_task`, `reopen_task`, `post_update`, `request_permission`, `check_decision`, `wait_for_decision`, `get_inbox`, `wait_for_inbox`, `reply_message`, `ack_message`, `register_session`, `heartbeat_session`, `report_rate_limit`, `end_session`, `list_sessions`, `add_goal`, `join_team`, `team_status`, `claim_next_task`, `handoff_task`.
 
-Notes: `create_project` accepts optional `repoPath` (absolute local repo path for evidence checks); `submit_plan` tasks accept optional `key` + `dependsOn`; `wait_for_decision` long-polls a permission for up to 120 s and returns the moment the user answers on the dashboard or phone; **`get_inbox`** returns user prompts sent from the dashboard/phone (un-acked prompts repeat as reminders; each call marks pending → delivered), **`wait_for_inbox`** long-polls up to 120 s and returns the moment a new prompt arrives, **`reply_message`** posts a structured agent reply/update on a prompt without closing it (thread note + activity event; own REST endpoints too), **`ack_message`** marks a prompt done with an optional note shown to the user; the stdio wrapper auto-fills `sessionId` for the inbox tools so session-targeted prompts arrive. There are 24 tools and a contract test asserts the agent setup prompt names every one of them.
+Notes: `create_project` accepts optional `repoPath` (absolute local repo path for evidence checks); `submit_plan` tasks accept optional `key` + `dependsOn`; `wait_for_decision` long-polls a permission for up to 120 s and returns the moment the user answers on the dashboard or phone; **`get_inbox`** returns user prompts sent from the dashboard/phone (un-acked prompts repeat as reminders; each call marks pending → delivered), **`wait_for_inbox`** long-polls up to 120 s and returns the moment a new prompt arrives, **`reply_message`** posts a structured agent reply/update on a prompt without closing it (thread note + activity event; own REST endpoints too), **`ack_message`** marks a prompt done with an optional note shown to the user; the stdio wrapper auto-fills `sessionId` for the inbox and team tools (`join_team`, `claim_next_task`, `handoff_task`) so prompts and work attach to the right session; **`add_goal`** adds a goal without resetting the plan, **`join_team`** joins the project team and returns the brief + open tasks, **`team_status`** returns coordinator, roster, other sessions and the ready task pool, **`claim_next_task`** atomically claims the next runnable task (unowned first, `goalId` filter, long-polls up to `waitSeconds` ≤ 120, `alreadyClaimed` when you hold a task), and **`handoff_task`** reassigns an in-progress task to a teammate (queues a prompt) or releases it to the pool. There are 29 tools and a contract test asserts the agent setup prompt names every one of them.
 
 Endpoint: `POST <engine>/mcp`, `Authorization: Bearer <workspace token>`, `Content-Type: application/json`. Stateless Streamable HTTP MCP with JSON responses; `GET /mcp` returns 405 (no SSE stream). The `initialize` response carries instructions covering the whole workflow including sessions and rate limits.
 
@@ -387,7 +439,7 @@ All routes except `/health`, `/api/bootstrap`, and `/api/local-session` require 
 | `POST /api/projects/:slug/tasks/:taskId/cancel` | Cancel a todo/in-progress/blocked task `{ reason? }` (excluded from progress) |
 | `POST /api/decisions/:id/resolve` | `{ status: approved\|denied\|answered, response? }` |
 | `POST /api/projects/:slug/tasks/:taskId/verify` | Human verification `{ note?, force? }` — with a `repoPath`, evidence is checked first (`409` + `checks` on failure) |
-| `POST /mcp` | MCP JSON-RPC endpoint (24 tools) |
+| `POST /mcp` | MCP JSON-RPC endpoint (29 tools) |
 | `POST /api/phone/pair` | Dashboard only (workspace token): creates a 6-char single-use code (10 min) + links: `urls` (best first: `PUBLIC_URL` HTTPS → Tailscale → LAN), `lanUrls`, `tailscaleUrls`, `publicUrls`; the QR code is rendered client-side |
 | `POST /api/phone/claim` | Phone page: exchanges the code for a phone token (`x-phone-token`) |
 | `GET /api/phone/state` | Phone only: compact state (summary, projects, pending decisions, rate limits, sessions, activity) |
@@ -395,6 +447,13 @@ All routes except `/health`, `/api/bootstrap`, and `/api/local-session` require 
 | `GET /api/messages` | Recent user prompts with status (`pending` / `delivered` / `done`), `ackNote`, project + agent |
 | `POST /api/messages` | `{ body, project?, sessionId? }` - send a prompt/instruction to agents (workspace token; also used by the dashboard) |
 | `POST /api/messages/:id/replies` | `{ body }` - structured agent reply on a prompt (thread note, prompt stays open; same as `reply_message`) |
+| `GET /api/projects/:slug/team` | Team view: members + roles + coordinator, other live sessions, ready task pool and task counts (also embedded as `team` in `GET /api/projects/:slug`) |
+| `POST /api/projects/:slug/team/assign` | `{ sessionId, role? }` - move a live session onto this project team (releases old in-progress task; first member becomes coordinator) |
+| `POST /api/projects/:slug/team/remove` | `{ sessionId }` - remove from team (returns any held in-progress task to the pool), reassigning coordinator if needed |
+| `POST /api/projects/:slug/team/gather` | `{ onlyUnassigned? }` - move every other live session into this project |
+| `POST /api/projects/:slug/team/mode` | `{ teamMode, coordinatorSessionId? }` - toggle swarm mode and/or set the coordinator |
+| `POST /api/projects/:slug/goals` | `{ title, description?, swarm?, coordinatorSessionId? }` - add a user goal and (with `swarm: true`) dispatch the team; auto-gathers all live sessions if the project has no team |
+| `POST /api/phone/goals` | Phone only: `{ project, title, description?, swarm? }` - add a goal + dispatch from the paired phone (default dispatch on) |
 | `GET /api/phone/push/key` | Phone only: VAPID public key + active subscription count for this workspace |
 | `POST /api/phone/push/subscribe` | Phone only: store a browser push subscription (`endpoint` + `keys.p256dh` + `keys.auth`) |
 | `POST /api/phone/push/unsubscribe` | Phone only: remove a subscription by `endpoint` |
@@ -413,7 +472,7 @@ src/
                decisions.ts (request/check/wait/resolve), history.ts, overview.ts, sessions.ts, workspace.ts
                (search/export/prune) — ops.ts is a barrel re-exporting all of them
   store/       SqlStore + SqliteDriver (node:sqlite, real transactions), MIGRATIONS + schema_migrations
-  http/        Hono REST app (SSE stream, body limits, PNA/CORS), stateless MCP handler + 24 tools
+  http/        Hono REST app (SSE stream, body limits, PNA/CORS), stateless MCP handler + 29 tools
   cli/         command.ts (command-center CLI companion: start/status/sessions/watch/prompt/messages/approve/deny/
                answer/spawn/install/doctor), bridge.ts (raw stdio → remote MCP), mcp.ts (auto-install stdio MCP)
   local.ts     local engine entry (auto workspace, /app static, branded landing, /phone routes, LAN binding)
@@ -422,6 +481,8 @@ src/
   push.ts      Web Push (VAPID) service: local key/subscription JSON files, encrypted delivery, prunes 404/410 endpoints
   push-monitor.ts  background diff of phone-visible state → push on approval, rate limit, 100%, reply, ack, stale agent (seeds silently)
   core/ops/messages.ts  user prompts for agents: send/queue, per-agent inbox (repeat until acked), long-poll wait, thread replies, ack + activity events
+  core/ops/team.ts      teams & swarm: getTeamView, assign/remove/gather/setTeamMode, addGoal (+ coordinated dispatch prompts),
+                        claimNextTask (atomic claim + long-poll + held task), handoffTask (to teammate or release), joinTeam
 web/src/
   App.tsx      shell, sidebar (project + task search), top bar (Live chip, Jump to palette, Pair phone, Copy prompt), Pair phone modal also exposes the Android deep link (commandcenter://pair?base=…&code=…) + APK note.
                routing, polling + SSE live tick
@@ -432,8 +493,9 @@ web/src/
   visuals.tsx  AgentAvatar (gradient initials + status dot), Sparkline, MiniStack, ClaimBar, Equalizer, seriesFromHistory
   views.tsx    barrel re-exporting the page modules below
   views/       shared.tsx, Overview.tsx (visual KPIs + project cards with ring/goal bars/sparkline),
-               Project.tsx (List/Board toggle + Task mix click-to-filter + Prompt the agents composer + Copy task prompt),
-               TaskBoard.tsx (Kanban columns + Mark verified), Progresses.tsx (project/goal rings),
+               Project.tsx (TeamPanel + List/Board toggle + Task mix click-to-filter + Prompt composer with all/team-member target + Copy task prompt),
+               TeamPanel.tsx (roster, coordinator/lead, gather all, add-agents modal, per-agent Prompt, goal composer + Swarm dispatch, awaiting-breakdown goals),
+               TaskBoard.tsx (Kanban columns + Mark verified),
                Agents.tsx (avatar cards + reset countdown + Connected status + quiet-sessions collapse + stale health banner),
                Inbox.tsx, Activity.tsx (full-text search + saved filter chips + last-filter restore), Connect.tsx (83-client picker), ConnectHome.tsx, States.tsx
   charts.tsx   CompletionChart (hover), Ring, StatusBars (hover), ActivityBars (hover), SegmentedProgress (hover)
@@ -454,25 +516,25 @@ android/         native Android app (pure framework Java, Gradle wrapper, minSdk
   app/src/main/res/  dark pair layout, drawables, adaptive launcher icon, network security config
   app/build.gradle + build.gradle + settings.gradle + gradlew(.bat) + gradle/wrapper/  release build (local key via gitignored keystore.properties, debug-key fallback)
 scripts/seed.ts   end-to-end demo seeder (uses the local engine workspace when present)
-tests/            21 unit/integration tests: progress, full loop, create_project, overview/history,
-                  sessions/rate limits, local-session origins, migrations (0001-0005), dependencies,
+tests/            22 unit/integration tests: progress, full loop, create_project, overview/history,
+                  sessions/rate limits, local-session origins, migrations (0001-0006), dependencies,
                   edit/search/cancel/export/delete/pagination, evidence checks, wait_for_decision,
-                  prompt↔tool contract (all 24 tools mentioned), prompt thread lifecycle (get_inbox / wait_for_inbox /
-                  reply_message / ack_message + REST replies + activity search + migration 0005), Web Push service
+                  prompt↔tool contract (all 29 tools mentioned), prompt thread lifecycle (get_inbox / wait_for_inbox /
+                  reply_message / ack_message + REST replies + activity search), team swarm (gather + release old task, swarm goal dispatch + targeted prompts, atomic claim_next_task + held task + long-poll, handoff/busy guard/release, add_goal, team mode/remove, submit_plan preserving user goals), Web Push service
                   (VAPID keys, subscription persistence, delivery payload, 410 prune) + push monitor (approval, reply, ack,
                   stale agent, completion, rate limit; silent seed; no duplicate pushes), harness catalog (83 clients,
                   installable snippets, prompt coverage), stdio MCP wrapper integration
 tests/e2e/        Playwright browser flows on throwaway engines (npm run test:e2e):
                   phone.e2e.mjs (pair modal QR code, manifest/icons/service worker, background keep-alive + test
-                  alert, prompt from phone → wait_for_inbox → reply_message thread + ack_message → phone updates via SSE,
+                  alert, prompt from phone → wait_for_inbox → reply_message thread + ack_message → phone updates via SSE, goal composer from phone → POST /api/phone/goals,
                   secure-context system notifications: permission remembered, service worker ready, "System notifications
                   are activated" test notification actually shown, Web Push subscribe stubbed + persisted on the engine +
                   Send push test button round-trip, approval from phone → wait_for_decision, 100% alert),
                   desktop.e2e.mjs (first-visit setup modal, range selector, KPI/project visuals, Ctrl K command palette,
                   task search, cancel task, activity filter + full-text search + saved filter chips + last-filter restore,
-                  edit project, Copy task prompt handoff, Project prompt composer → agent inbox → reply thread + ack shown,
+                  edit project, Copy task prompt handoff, Project prompt composer (all + targeted member) → agent inbox → reply thread + ack shown, Team panel (gather all, add agent modal, per-agent prompt, add goal + swarm dispatch prompts, swarm toggle),
                   List↔Board toggle, Task mix click-to-filter, evidence pass for file/commit + 409 failure, delete project,
-                  SSE live refresh, stale-agent health banner + recovery, pin/unpin project across reload, Connect-page
+                  SSE live refresh, stale-agent health banner + recovery, pin/unpin project across reload, Team/swarm flow, Connect-page
                   83-client catalog, companion CLI status/prompt/messages/spawn/doctor), run-all.mjs; android.e2e.mjs (optional Android emulator/device e2e: install release APK, deep-link pair, foreground service, background native notifications for all six alert types with Approve/Deny actions, UI unpair, pairing-expired repair flow)
 Source: https://github.com/geethudinoyt/agenticpros
 web/vercel.json   build config + CSP/security headers
@@ -485,7 +547,7 @@ docs/             screenshots
 - **Evidence checks cover pointers, not proof.** The local engine verifies that `commit` hashes exist in the repo and `file` paths exist inside `repoPath`; `test`, `url` and `note` evidence is never executed, and a human (or reviewer agent) still clicks **Mark verified**. Projects without `repoPath` skip file/commit checks.
 - **Phone alerts while you use other apps — and their limits.** Three delivery paths, all local to your engine: (1) **browser tab open** — alerts enabled on `/phone` keep a silent audio loop alive so Chrome does not freeze the tab; chimes, vibration, in-page banners and SSE updates keep working while you use other apps, on plain Wi-Fi HTTP too; (2) **browser closed, HTTPS page** — grant notifications on an HTTPS/localhost page and the page subscribes to **Web Push** using the engine's VAPID key; the engine background monitor pushes approvals, replies, acks, 100% projects, rate limits and stale agents through the browser's push relay (FCM for Chrome), end-to-end encrypted to the phone; no account is needed; the browser must be allowed to run in the background by the OS; (3) **native Android app** — a foreground `specialUse` service polls the engine every 3 s over Wi-Fi/Tailscale/HTTPS and posts native notifications with Approve/Deny actions; it works with the app in the background or removed from recents, needs no push relay, and stores VAPID/push state only when Web Push is used. Plain Wi-Fi HTTP in a browser still cannot notify once the tab is closed. Send test alert / Send push test verify browser delivery; the Android e2e verifies the native path. Phone pairings live in engine memory and are lost when the engine restarts (push subscriptions persist in `data/push-subscriptions.json`; the Android app posts a Pairing expired notification and re-pairs with a fresh code). OEM battery managers may still stop background work unless the app is exempted.
 - **Engine binds to your LAN.** `HOST` defaults to `0.0.0.0` so the paired phone can connect; set `HOST=127.0.0.1` to restrict to this computer (phone pairing then only works on the computer itself). Traffic on your Wi-Fi is plain HTTP — pair only on a network you trust. `/api/local-session` refuses non-loopback connections.
-- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.8.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 24 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
+- **npm package:** live at **https://www.npmjs.com/package/command-center-agent-mcp** (`command-center-agent-mcp@0.9.0`). Verified from a clean install: the published wrapper auto-starts its bundled engine, registers the agent session and exposes all 29 tools. New versions: bump `version` in `package.json`, then `npm publish --access public`.
 - **Vercel:** live at **https://agenticpros.vercel.app** (project `agenticpros` under `pgboyahpgr-commits-projects`, deployed with the Vercel CLI; the old `command-center-seven-weld` alias was removed).
 - **One token per workspace.** No per-agent scoped keys or multi-user accounts.
 - **Hosted page → localhost depends on browser rules.** Modern Chrome/Edge support Private Network Access (handled); other browsers may validate differently or ask for local-network permission. The local `/app/` dashboard always works as a fallback.

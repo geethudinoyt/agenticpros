@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
+  addGoal,
   authenticateToken,
   createWorkspace,
   listAgentMessages,
@@ -319,6 +320,33 @@ root.post("/api/phone/messages", async (c) => {
     });
     c.header("cache-control", "no-store");
     return c.json({ message }, 201);
+  } catch (err) {
+    if (err instanceof OpsError) return c.json({ error: err.message }, err.status as 400);
+    throw err;
+  }
+});
+
+// Remote goal composer from the phone: adds a goal and (by default) dispatches the project's team.
+root.post("/api/phone/goals", async (c) => {
+  const device = phoneAuth(c);
+  if (!device) return c.json({ error: "Phone is not paired with this engine." }, 401);
+  let body: { project?: string; title?: string; description?: string; swarm?: boolean; coordinatorSessionId?: string | null } = {};
+  try {
+    body = (await c.req.json()) as typeof body;
+  } catch {
+    /* handled below */
+  }
+  if (!String(body?.project ?? "").trim()) return c.json({ error: "Pick a project for the goal." }, 400);
+  try {
+    const result = await addGoal(store, device.workspaceId, String(body.project), {
+      title: String(body?.title ?? ""),
+      description: String(body?.description ?? ""),
+      swarm: body?.swarm !== false,
+      coordinatorSessionId: body?.coordinatorSessionId ?? null,
+      actor: "user",
+    });
+    c.header("cache-control", "no-store");
+    return c.json(result, 201);
   } catch (err) {
     if (err instanceof OpsError) return c.json({ error: err.message }, err.status as 400);
     throw err;

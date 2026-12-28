@@ -52,6 +52,8 @@ export interface Goal {
   description: string;
   weight: number;
   position: number;
+  /** "user" for goals added directly from the dashboard/phone; "plan" for goals created by submit_plan. */
+  source: "plan" | "user";
   createdAt: string;
 }
 

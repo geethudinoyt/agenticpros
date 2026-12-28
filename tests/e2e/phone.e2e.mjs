@@ -241,6 +241,23 @@ try {
   };
   if (!replyShownOnPhone) fail(`thread reply not shown on phone: ${JSON.stringify(phonePrompt)}`);
 
+  // 4b2 · add a goal for the team from the phone (goal composer → POST /api/phone/goals)
+  const goalTitle = "E2E goal from phone";
+  await phone.locator("#goalTitle").fill(goalTitle);
+  await phone.locator("#goalDesc").fill("Added via the mobile goal composer");
+  await phone.locator("#goalSend").click();
+  await phone.waitForFunction(() => document.querySelector("#goalState")?.textContent?.includes("Goal added"), null, { timeout: 6000 });
+  const phoneGoalState = (await phone.locator("#goalState").innerText()).trim();
+  const goalProject = await phone.locator("#goalProject").inputValue();
+  const detailAfterGoal = await fetch(`${base}/api/projects/${encodeURIComponent(goalProject)}`, {
+    headers: { authorization: `Bearer ${token}` },
+  }).then((r) => r.json());
+  const savedPhoneGoal = detailAfterGoal.goals.find((g) => g.title === goalTitle);
+  if (!savedPhoneGoal || savedPhoneGoal.source !== "user" || !savedPhoneGoal.description.includes("mobile goal composer")) {
+    fail(`phone goal did not reach the project: ${JSON.stringify(detailAfterGoal.goals)}`);
+  }
+  const phoneGoal = { added: true, project: goalProject, state: phoneGoalState, source: savedPhoneGoal.source };
+
   // 4c · secure context (localhost) system notifications: permission remembered + activation notification
   const nCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await nCtx.grantPermissions(["notifications"], { origin: base });
@@ -328,6 +345,7 @@ try {
         localSessionLoopback: localStatus,
         phoneKeepAlive,
         phonePrompt,
+        phoneGoal,
         phoneNotify,
         phonePush,
         pwa,

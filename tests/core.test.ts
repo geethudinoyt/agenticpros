@@ -662,11 +662,15 @@ test("migrations upgrade a legacy database and are idempotent", async () => {
   const rows = await d.all<{ version: string }>(
     `SELECT version FROM schema_migrations ORDER BY version`,
   );
-  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004", "0005"]);
+  assert.deepEqual(rows.map((r) => r.version), ["0001", "0002", "0003", "0004", "0005", "0006"]);
   const messageCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_messages)`);
   assert.ok(messageCols.some((c) => c.name === "ack_note"));
   const replyCols = await d.all<{ name: string }>(`PRAGMA table_info(agent_message_replies)`);
   assert.ok(replyCols.some((c) => c.name === "message_id"));
+  const goalCols = await d.all<{ name: string }>(`PRAGMA table_info(goals)`);
+  assert.ok(goalCols.some((c) => c.name === "source"));
+  const teamCols = await d.all<{ name: string }>(`PRAGMA table_info(project_team_members)`);
+  assert.ok(teamCols.some((c) => c.name === "role"));
   d.close();
 });
 
@@ -898,7 +902,7 @@ test("agent setup prompt names every MCP tool", async () => {
   for (const name of names) {
     assert.ok(src.includes(name), `web/src/agentPrompt.ts does not mention tool ${name}`);
   }
-  assert.equal(names.length, 24);
+  assert.equal(names.length, 29);
 });
 
 test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", async () => {
@@ -970,6 +974,188 @@ test("user prompts reach agents via inbox tools (dashboard REST + long-poll)", a
   // Activity full-text search filters by message / actor / task.
   const searched = ((await (await api("GET", "/api/activity?q=Tests%20are%20running")).json()) as any).events;
   assert.ok(searched.length >= 1 && searched.every((e: any) => JSON.stringify(e).toLowerCase().includes("tests are running")));
+});
+
+test("team swarm: gather sessions, add a goal, auto-divide tasks, claim atomically, hand off and preserve user goals in plans", async () => {
+  // Alpha has a started task held by Agent One; Beta will gather every live session into one team.
+  await api("POST", "/api/projects", { name: "Alpha", slug: "alpha" });
+  await tool("submit_plan", {
+    project: "alpha",
+    goals: [{ key: "g", title: "Core" }],
+    tasks: [{ title: "Alpha task", goal: "g", weight: 2 }],
+  });
+  const alphaTaskId = ((await (await api("GET", "/api/projects/alpha")).json()) as any).tasks[0].id;
+  const s1 = (await tool("register_session", { agent: "Agent One", project: "alpha", taskId: alphaTaskId })).data;
+  await tool("start_task", { project: "alpha", taskId: alphaTaskId, owner: "Agent One" });
+  const s2 = (await tool("register_session", { agent: "Agent Two" })).data;
+  const s3 = (await tool("register_session", { agent: "Agent Three" })).data;
+  await api("POST", "/api/projects", { name: "Beta", slug: "beta" });
+
+  // Gather all live sessions into Beta: Agent One's old task returns to Alpha's todo pool.
+  const gatherRes = await api("POST", "/api/projects/beta/team/gather", {});
+  assert.equal(gatherRes.status, 200);
+  const gathered = (await gatherRes.json()) as any;
+  assert.equal(gathered.added, 3);
+  assert.equal(gathered.team.members.length, 3);
+  assert.ok(gathered.team.coordinatorSessionId);
+  const alphaAfter = (await (await api("GET", "/api/projects/alpha")).json()) as any;
+  assert.equal(alphaAfter.tasks[0].status, "todo");
+  assert.equal(alphaAfter.tasks[0].owner, "");
+  const sessionsAfter = (await (await api("GET", "/api/sessions")).json()) as any;
+  const moved = sessionsAfter.sessions.find((s: any) => s.id === s1.id);
+  assert.equal(moved.project.slug, "beta");
+  assert.equal(moved.taskId, null);
+
+  // Add a user goal with swarm: true → coordinator + worker prompts queued per session.
+  const goalRes = await api("POST", "/api/projects/beta/goals", {
+    title: "Ship team chat",
+    description: "Realtime chat with tests",
+    swarm: true,
+  });
+  assert.equal(goalRes.status, 201);
+  const goalBody = (await goalRes.json()) as any;
+  assert.equal(goalBody.goal.source, "user");
+  assert.equal(goalBody.dispatched, 3);
+  assert.equal(goalBody.team.teamMode, true);
+  const goalId = goalBody.goal.id;
+  const coordinatorId = goalBody.coordinatorSessionId as string;
+  assert.ok(coordinatorId);
+  const sessions = [s1, s2, s3];
+  for (const s of sessions) {
+    const inbox = (await tool("get_inbox", { project: "beta", sessionId: s.id })).data;
+    const swarmMsgs = inbox.messages.filter((m: any) => m.source === "swarm");
+    assert.equal(swarmMsgs.length, 1, `session ${s.agent} should receive exactly one targeted swarm prompt`);
+    if (s.id === coordinatorId) {
+      assert.ok(swarmMsgs[0].body.includes("team coordinator"));
+      assert.ok(swarmMsgs[0].body.includes(goalId));
+    } else {
+      assert.ok(swarmMsgs[0].body.includes("claim_next_task"));
+      assert.ok(swarmMsgs[0].body.includes("waitSeconds 90"));
+    }
+  }
+
+  // Coordinator splits the goal into three tasks (add_task keeps the user goal).
+  const t1 = (await tool("add_task", { project: "beta", goal: goalId, title: "Design chat schema", description: "Tables + migrations", weight: 2 })).data.task;
+  const t2 = (await tool("add_task", { project: "beta", goal: goalId, title: "Build chat API", description: "WebSocket endpoint", weight: 3 })).data.task;
+  const t3 = (await tool("add_task", { project: "beta", goal: goalId, title: "Write chat tests", description: "Integration coverage", weight: 1 })).data.task;
+  const betaDetail = (await (await api("GET", "/api/projects/beta")).json()) as any;
+  assert.equal(betaDetail.goals.find((g: any) => g.id === goalId).taskCount, 3);
+
+  // Atomic division: coordinator, worker A, worker B each get a distinct task.
+  const c1 = (await tool("claim_next_task", { project: "beta", sessionId: coordinatorId, waitSeconds: 0 })).data;
+  assert.equal(c1.claimed, true);
+  assert.equal(c1.task.id, t1.id);
+  assert.equal(c1.task.goalTitle, "Ship team chat");
+  const workerA = sessions.find((s) => s.id !== coordinatorId)!;
+  const workerB = sessions.find((s) => s.id !== coordinatorId && s.id !== workerA.id)!;
+  const c2 = (await tool("claim_next_task", { project: "beta", sessionId: workerA.id, waitSeconds: 0 })).data;
+  const c3 = (await tool("claim_next_task", { project: "beta", sessionId: workerB.id, waitSeconds: 0 })).data;
+  assert.equal(c2.claimed, true);
+  assert.equal(c3.claimed, true);
+  assert.deepEqual(new Set([c1.task.id, c2.task.id, c3.task.id]), new Set([t1.id, t2.id, t3.id]));
+  assert.equal(c2.task.owner, workerA.agent);
+  // Calling claim_next_task while holding a task returns the held task instead of a second one.
+  const again = (await tool("claim_next_task", { project: "beta", sessionId: coordinatorId, waitSeconds: 0 })).data;
+  assert.equal(again.claimed, true);
+  assert.equal(again.alreadyClaimed, true);
+  assert.equal(again.task.id, t1.id);
+
+  // Team status shows the roster, coordinator and task counts.
+  const teamStatus = (await tool("team_status", { project: "beta" })).data;
+  assert.equal(teamStatus.members.length, 3);
+  assert.equal(teamStatus.coordinatorSessionId, coordinatorId);
+  assert.equal(teamStatus.taskStats.inProgress, 3);
+  assert.equal(teamStatus.taskStats.ready, 0);
+
+  // Handoff guard: workerB is busy with t3, so handing t2 to them is rejected.
+  const blockedHandoff = await tool("handoff_task", { project: "beta", taskId: t2.id, sessionId: workerA.id, toSessionId: workerB.id });
+  assert.equal(blockedHandoff.isError, true);
+  assert.match(blockedHandoff.text, /already working/i);
+
+  // Release t2 back to the pool: session link cleared, task todo + unowned.
+  const released = (await tool("handoff_task", { project: "beta", taskId: t2.id, sessionId: workerA.id })).data;
+  assert.equal(released.released, true);
+  assert.equal(released.task.status, "todo");
+  assert.equal(released.task.owner, "");
+  const sessionsMid = (await (await api("GET", "/api/sessions")).json()) as any;
+  assert.equal(sessionsMid.sessions.find((s: any) => s.id === workerA.id).taskId, null);
+
+  // Coordinator completes t1 and claims the released t2, then hands it to the now-free worker A.
+  const done = (await tool("complete_task", { project: "beta", taskId: t1.id, summary: "Schema done", evidence: [{ type: "note", ref: "unit test" }] })).data;
+  assert.equal(done.task.status, "done");
+  const c4 = (await tool("claim_next_task", { project: "beta", sessionId: coordinatorId, waitSeconds: 0 })).data;
+  assert.equal(c4.claimed, true);
+  assert.equal(c4.task.id, t2.id);
+  const handoff = (await tool("handoff_task", { project: "beta", taskId: t2.id, sessionId: coordinatorId, toSessionId: workerA.id, note: "Please add the WebSocket auth test." })).data;
+  assert.equal(handoff.released, false);
+  assert.equal(handoff.toSessionId, workerA.id);
+  assert.equal(handoff.task.owner, workerA.agent);
+  assert.equal(handoff.task.status, "in_progress");
+  const handoffInbox = (await tool("get_inbox", { project: "beta", sessionId: workerA.id })).data;
+  const handoffMsg = handoffInbox.messages.find((m: any) => m.source === "handoff");
+  assert.ok(handoffMsg && handoffMsg.body.includes("Task handed off to you") && handoffMsg.body.includes(t2.title));
+  const workerAAfter = (await (await api("GET", "/api/sessions")).json()) as any;
+  assert.equal(workerAAfter.sessions.find((s: any) => s.id === workerA.id).taskId, t2.id);
+
+  // add_goal MCP tool + assign/role/mode/remove REST endpoints.
+  const agentGoal = (await tool("add_goal", { project: "beta", title: "Polish onboarding", description: "Nice first-run flow" })).data;
+  assert.equal(agentGoal.goal.source, "user");
+  const s4 = (await tool("register_session", { agent: "Agent Four" })).data;
+  const assigned = (await (await api("POST", "/api/projects/beta/team/assign", { sessionId: s4.id, role: "tester" })).json()) as any;
+  assert.equal(assigned.team.members.find((m: any) => m.sessionId === s4.id).role, "tester");
+  const mode = (await (await api("POST", "/api/projects/beta/team/mode", { teamMode: true, coordinatorSessionId: s4.id })).json()) as any;
+  assert.equal(mode.team.coordinatorSessionId, s4.id);
+  assert.equal(mode.team.members.find((m: any) => m.sessionId === s4.id).role, "coordinator");
+  const removed = (await (await api("POST", "/api/projects/beta/team/remove", { sessionId: s4.id })).json()) as any;
+  assert.equal(removed.team.members.length, 3);
+  const sessionsEnd = (await (await api("GET", "/api/sessions")).json()) as any;
+  assert.equal(sessionsEnd.sessions.find((s: any) => s.id === s4.id).project, null);
+
+  // Swarm dispatch on a project with no team yet auto-gathers every live session into it.
+  await api("POST", "/api/projects", { name: "Delta", slug: "delta" });
+  const autoRes = await api("POST", "/api/projects/delta/goals", { title: "Auto-gather goal", swarm: true });
+  assert.equal(autoRes.status, 201);
+  const auto = (await autoRes.json()) as any;
+  assert.equal(auto.autoGathered, true);
+  assert.equal(auto.team.members.length, 4);
+  assert.equal(auto.dispatched, 4);
+  assert.ok(auto.coordinatorSessionId);
+  const betaAfter = (await (await api("GET", "/api/projects/beta")).json()) as any;
+  assert.equal(betaAfter.team.members.length, 0);
+
+  // claim_next_task long-polls: a worker waits while the coordinator adds a task, then claims it immediately.
+  const deltaMembers = auto.team.members as any[];
+  const waiter = deltaMembers.find((m) => m.sessionId !== auto.coordinatorSessionId);
+  const pendingClaim = tool("claim_next_task", { project: "delta", sessionId: waiter.sessionId, waitSeconds: 5 });
+  await new Promise((r) => setTimeout(r, 300));
+  const lateTask = (await tool("add_task", { project: "delta", title: "Long-poll task", description: "Appears while a worker waits", weight: 1 })).data.task;
+  const waited = (await pendingClaim).data;
+  assert.equal(waited.claimed, true);
+  assert.equal(waited.task.id, lateTask.id);
+  assert.equal(waited.task.owner, waiter.agent);
+
+  // submit_plan preserves a user-added goal and reuses it when the plan has the same goal title.
+  await api("POST", "/api/projects", { name: "Gamma", slug: "gamma" });
+  const userGoalRes = (await (await api("POST", "/api/projects/gamma/goals", { title: "User Goal" })).json()) as any;
+  const userGoalId = userGoalRes.goal.id;
+  const plan = (await tool("submit_plan", {
+    project: "gamma",
+    goals: [
+      { key: "g", title: "User Goal" },
+      { key: "h", title: "Plan Goal" },
+    ],
+    tasks: [
+      { title: "Task A", goal: "g" },
+      { title: "Task B", goal: "h" },
+    ],
+  })).data;
+  assert.equal(plan.goals[0].id, userGoalId);
+  const gammaDetail = (await (await api("GET", "/api/projects/gamma")).json()) as any;
+  assert.equal(gammaDetail.goals.length, 2);
+  assert.equal(gammaDetail.goals[0].id, userGoalId);
+  assert.equal(gammaDetail.goals[0].source, "user");
+  assert.equal(gammaDetail.goals[1].source, "plan");
+  assert.equal(gammaDetail.tasks.find((t: any) => t.title === "Task A").goalId, userGoalId);
 });
 
 test("push monitor notifies on approval, reply, ack, stale agent, completion and rate limit without replaying history", async () => {

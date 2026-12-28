@@ -54,6 +54,7 @@ export interface Goal {
   description: string;
   weight: number;
   position: number;
+  source?: "plan" | "user";
   createdAt: string;
 }
 
@@ -233,6 +234,81 @@ export interface AgentMessageView {
   replies: Array<{ id: string; body: string; createdAt: string }>;
 }
 
+export interface TeamMemberView {
+  sessionId: string;
+  agent: string;
+  status: string;
+  role: string;
+  isCoordinator: boolean;
+  isStale: boolean;
+  rateLimitActive: boolean;
+  rateLimitUntil: string | null;
+  rateLimitWindow: string;
+  taskId: string | null;
+  taskTitle: string | null;
+  goalTitle: string | null;
+  statusMessage: string;
+  lastSeenAt: string;
+  startedAt: string;
+}
+
+export interface OtherSessionView {
+  sessionId: string;
+  agent: string;
+  status: string;
+  isStale: boolean;
+  statusMessage: string;
+  project: ProjectRef | null;
+  taskTitle: string | null;
+}
+
+export interface TeamPoolTask {
+  id: string;
+  title: string;
+  goalId: string | null;
+  goalTitle: string | null;
+  weight: number;
+  ready: boolean;
+  waitingOn: string[];
+  owner: string;
+}
+
+export interface TeamView {
+  project: { slug: string; name: string; status: ProjectStatus };
+  teamMode: boolean;
+  coordinatorSessionId: string | null;
+  coordinatorAgent: string | null;
+  members: TeamMemberView[];
+  otherSessions: OtherSessionView[];
+  readyTasks: TeamPoolTask[];
+  taskStats: {
+    todo: number;
+    ready: number;
+    inProgress: number;
+    blocked: number;
+    done: number;
+    verified: number;
+    cancelled: number;
+  };
+  summary: {
+    members: number;
+    working: number;
+    waiting: number;
+    idle: number;
+    rateLimited: number;
+    stale: number;
+  };
+}
+
+export interface AddGoalResponse {
+  goal: Goal;
+  dispatched: number;
+  coordinatorSessionId: string | null;
+  coordinatorAgent: string | null;
+  autoGathered: boolean;
+  team: TeamView;
+}
+
 export interface ProjectDetail {
   project: Project;
   progress: Progress;
@@ -245,6 +321,7 @@ export interface ProjectDetail {
   nextStep: string;
   history: HistoryPoint[];
   sessions: SessionView[];
+  team: TeamView;
 }
 
 export interface TrendSeries {

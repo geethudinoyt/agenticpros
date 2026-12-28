@@ -4,8 +4,14 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import type { Evidence } from "../core/types.ts";
 import {
+  addGoal,
+  assignTeamMember,
   authenticateToken,
   cancelTask,
+  gatherTeam,
+  getTeamView,
+  removeTeamMember,
+  setTeamMode,
   createProject,
   createWorkspace,
   deleteProject,
@@ -321,11 +327,72 @@ export function createApp(opts: AppOptions) {
   app.get("/api/projects/:slug", async (c) => {
     const detail = await getProjectDetail(store, c.get("workspaceId"), c.req.param("slug"));
     const days = Number(c.req.query("days") ?? 14);
-    const [history, sessions] = await Promise.all([
+    const [history, sessions, team] = await Promise.all([
       getProjectHistory(store, detail.project.id, days),
       listSessionViews(store, c.get("workspaceId"), { projectSlug: detail.project.slug }),
+      getTeamView(store, c.get("workspaceId"), detail.project.slug),
     ]);
-    return c.json({ ...detail, history, sessions: sessions.sessions });
+    return c.json({ ...detail, history, sessions: sessions.sessions, team });
+  });
+
+  // Team / swarm collaboration: gather agents into a project, add a goal, dispatch the team, manage roles.
+  app.get("/api/projects/:slug/team", async (c) => {
+    return c.json({ team: await getTeamView(store, c.get("workspaceId"), c.req.param("slug")) });
+  });
+
+  app.post("/api/projects/:slug/team/assign", async (c) => {
+    const body = (await readJson(c)) as { sessionId?: string; role?: string };
+    const team = await assignTeamMember(store, c.get("workspaceId"), c.req.param("slug"), {
+      sessionId: body?.sessionId ?? "",
+      role: body?.role,
+      actor: "user",
+    });
+    return c.json({ team });
+  });
+
+  app.post("/api/projects/:slug/team/remove", async (c) => {
+    const body = (await readJson(c)) as { sessionId?: string };
+    const team = await removeTeamMember(store, c.get("workspaceId"), c.req.param("slug"), body?.sessionId ?? "");
+    return c.json({ team });
+  });
+
+  app.post("/api/projects/:slug/team/gather", async (c) => {
+    let body: { onlyUnassigned?: boolean } = {};
+    try {
+      body = (await readJson(c)) as { onlyUnassigned?: boolean };
+    } catch {
+      /* empty body is fine */
+    }
+    const result = await gatherTeam(store, c.get("workspaceId"), c.req.param("slug"), {
+      onlyUnassigned: body?.onlyUnassigned === true,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/projects/:slug/team/mode", async (c) => {
+    const body = (await readJson(c)) as { teamMode?: boolean; coordinatorSessionId?: string | null };
+    const team = await setTeamMode(store, c.get("workspaceId"), c.req.param("slug"), {
+      teamMode: body?.teamMode === true,
+      ...(body && "coordinatorSessionId" in body ? { coordinatorSessionId: body.coordinatorSessionId ?? "" } : {}),
+    });
+    return c.json({ team });
+  });
+
+  app.post("/api/projects/:slug/goals", async (c) => {
+    const body = (await readJson(c)) as {
+      title?: string;
+      description?: string;
+      swarm?: boolean;
+      coordinatorSessionId?: string | null;
+    };
+    const result = await addGoal(store, c.get("workspaceId"), c.req.param("slug"), {
+      title: body?.title ?? "",
+      description: body?.description ?? "",
+      swarm: body?.swarm === true,
+      coordinatorSessionId: body?.coordinatorSessionId ?? null,
+      actor: "user",
+    });
+    return c.json(result, 201);
   });
 
   app.patch("/api/projects/:slug", async (c) => {

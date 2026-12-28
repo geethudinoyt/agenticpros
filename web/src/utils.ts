@@ -82,15 +82,32 @@ export const EVENT_LABEL: Record<string, string> = {
   user_prompt: "Prompt sent",
   user_prompt_reply: "Agent replied",
   user_prompt_ack: "Prompt acknowledged",
+  goal_added: "Goal added",
+  team_joined: "Team joined",
+  team_gathered: "Team gathered",
+  team_removed: "Team updated",
+  team_updated: "Team updated",
+  team_dispatched: "Team dispatched",
+  task_handed_off: "Task handed off",
+  task_released: "Task released",
 };
 
 export type Tone = "green" | "accent" | "amber" | "blue" | "muted";
 
 export function eventTone(type: string): Tone {
-  if (type === "task_verified" || type === "decision_resolved" || type === "user_prompt_ack") return "green";
+  if (type === "task_verified" || type === "decision_resolved" || type === "user_prompt_ack" || type === "team_dispatched") return "green";
   if (type === "task_blocked" || type === "decision_requested" || type === "rate_limit") return "amber";
-  if (type === "task_completed" || type === "plan_submitted" || type === "user_prompt" || type === "user_prompt_reply") return "accent";
-  if (type === "task_started") return "blue";
+  if (
+    type === "task_completed" ||
+    type === "plan_submitted" ||
+    type === "user_prompt" ||
+    type === "user_prompt_reply" ||
+    type === "goal_added" ||
+    type === "team_joined" ||
+    type === "team_gathered"
+  )
+    return "accent";
+  if (type === "task_started" || type === "task_handed_off") return "blue";
   return "muted";
 }
 

@@ -509,6 +509,84 @@ try {
   await tool("end_session", { sessionId: staleId, summary: "health check done" });
   R.healthAlert = { bannerShown: true, staleCount: Number(staleCount), clearedAfterHeartbeat: true };
 
+  // flow 6f · Team / swarm: gather sessions into one project, add an agent, prompt one member, add a goal that dispatches the team
+  const teamProj = await api("POST", "/api/projects", { name: "Team Flow", slug: "team-flow" });
+  if (teamProj.status !== 201) fail(`create team project failed: ${JSON.stringify(teamProj)}`);
+  await page.goto(`${base}/app/#/p/team-flow`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".team-card", { timeout: 10000 });
+  const teamEmpty = (await page.locator(".team-card").innerText()).replace(/\s+/g, " ");
+  if (!teamEmpty.includes("No agents on this team yet")) fail(`empty team state missing: ${teamEmpty.slice(0, 140)}`);
+  await page.locator(".team-card .team-head-actions").getByRole("button", { name: /Gather all/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".team-card .team-member").length >= 3, null, { timeout: 10000 });
+  const gatheredCount = await page.locator(".team-card .team-member").count();
+  // A new live session started later can be added individually from the Add agents modal.
+  const lateSess = await tool("register_session", { agent: "Late Agent" });
+  await page.waitForFunction(() => {
+    const b = [...document.querySelectorAll(".team-card .team-head-actions button")].find((x) => x.textContent?.includes("Add agents"));
+    return b && !b.disabled && b.textContent?.includes("1");
+  }, null, { timeout: 10000 });
+  await page.locator(".team-card .team-head-actions").getByRole("button", { name: /Add agents/i }).click();
+  await page.waitForSelector(".modal .team-add-row", { timeout: 5000 });
+  const lateRow = page.locator(".modal .team-add-row", { hasText: "Late Agent" });
+  if ((await lateRow.count()) !== 1) fail("Late Agent missing from Add agents modal");
+  await lateRow.getByRole("button", { name: "Add" }).click();
+  await page.waitForFunction((n) => document.querySelectorAll(".team-card .team-member").length === n, gatheredCount + 1, { timeout: 8000 });
+  const modalStillOpen = await page.locator(".modal").count();
+  if (modalStillOpen) await page.locator(".modal").getByRole("button", { name: "Done" }).click().catch(() => {});
+  await page.waitForFunction(() => document.querySelectorAll(".modal").length === 0, null, { timeout: 5000 });
+  const teamAfterAdd = (await (await api("GET", "/api/projects/team-flow")).body).team;
+  if (teamAfterAdd.members.length !== gatheredCount + 1) fail(`team members after add wrong: ${JSON.stringify(teamAfterAdd.summary)}`);
+  if (!teamAfterAdd.members.some((m) => m.agent === "Late Agent")) fail("Late Agent was not added to the team");
+  // Prompt one specific teammate through the project composer target selector.
+  await page.locator(".team-member", { hasText: "Late Agent" }).getByRole("button", { name: "Prompt" }).click();
+  await page.waitForFunction(() => (document.querySelector('select[aria-label="Prompt target"]'))?.value?.startsWith("s:"), null, { timeout: 5000 });
+  const targetedSessionValue = await page.locator('select[aria-label="Prompt target"]').inputValue();
+  const lateId = lateSess.data?.id ?? lateSess.id;
+  if (targetedSessionValue !== `s:${lateId}`) fail(`prompt target did not select Late Agent: ${targetedSessionValue} vs ${lateId}`);
+  await page.locator(".prompt-card .prompt-input").fill("Targeted hello to Late Agent");
+  await page.locator(".prompt-card").getByRole("button", { name: /Send prompt/i }).click();
+  await page.waitForFunction(() => document.querySelector(".prompt-card")?.textContent?.includes("Targeted hello to Late Agent"), null, { timeout: 8000 });
+  const msgsAfterPrompt = (await (await api("GET", "/api/messages?limit=50")).body).messages;
+  const targetedMsg = msgsAfterPrompt.find((m) => m.body === "Targeted hello to Late Agent");
+  if (!targetedMsg || targetedMsg.sessionId !== lateId) fail(`targeted prompt not session-scoped: ${JSON.stringify(targetedMsg)}`);
+  // Add a goal with Swarm mode: coordinator is assigned and every team member gets a swarm prompt.
+  await page.locator('.team-goal-form input[aria-label="New goal title"]').fill("Team goal from UI");
+  await page.locator('.team-goal-form textarea[aria-label="New goal details"]').fill("Ship it together with tests");
+  await page.locator(".team-goal-form").getByRole("button", { name: /Add goal & assign team/i }).click();
+  await page.waitForSelector(".team-card .team-member.is-coordinator", { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector(".team-card")?.textContent?.includes("Swarm mode"), null, { timeout: 6000 });
+  const teamAfterGoal = (await (await api("GET", "/api/projects/team-flow")).body).team;
+  if (!teamAfterGoal.coordinatorSessionId || teamAfterGoal.teamMode !== true) fail(`team state after goal wrong: ${JSON.stringify(teamAfterGoal)}`);
+  if (!teamAfterGoal.members.some((m) => m.isCoordinator)) fail("no coordinator member after goal dispatch");
+  const allAfterGoal = (await (await api("GET", "/api/messages?limit=80")).body).messages;
+  const swarmPrompts = allAfterGoal.filter((m) => m.source === "swarm" && m.project?.slug === "team-flow");
+  if (swarmPrompts.length !== teamAfterGoal.members.length) {
+    fail(`expected ${teamAfterGoal.members.length} swarm prompts, got ${swarmPrompts.length}`);
+  }
+  const coordPrompt = swarmPrompts.find((m) => m.sessionId === teamAfterGoal.coordinatorSessionId);
+  if (!coordPrompt || !coordPrompt.body.includes("team coordinator") || !coordPrompt.body.includes("add_task")) {
+    fail("coordinator swarm prompt missing instructions");
+  }
+  const workerPrompt = swarmPrompts.find((m) => m.sessionId !== teamAfterGoal.coordinatorSessionId);
+  if (!workerPrompt || !workerPrompt.body.includes("claim_next_task") || !workerPrompt.body.includes("waitSeconds 90")) {
+    fail("worker swarm prompt missing claim_next_task instructions");
+  }
+  // Toggle swarm mode off and back on through the UI button.
+  await page.locator(".team-card .team-head-actions").getByRole("button", { name: /Swarm mode: on/i }).click();
+  await page.waitForFunction(() => document.querySelector(".team-card .team-head-actions")?.textContent?.includes("Swarm mode: off"), null, { timeout: 6000 });
+  await page.locator(".team-card .team-head-actions").getByRole("button", { name: /Swarm mode: off/i }).click();
+  await page.waitForFunction(() => document.querySelector(".team-card .team-head-actions")?.textContent?.includes("Swarm mode: on"), null, { timeout: 6000 });
+  R.team = {
+    gatheredCount,
+    totalAfterAdd: teamAfterAdd.members.length,
+    targetedPrompt: true,
+    goalDispatched: swarmPrompts.length,
+    coordinator: teamAfterGoal.coordinatorAgent,
+    coordinatorPromptHasInstructions: true,
+    workerPromptHasClaim: true,
+    swarmToggleWorks: true,
+  };
+
   // flow 7 · Connect agents page: harness catalog covers every named IDE, searchable, with real snippets
   await page.goto(`${base}/app/#/connect`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".harness-chip", { timeout: 10000 });

@@ -31,12 +31,30 @@ export async function submitPlan(
   }
 
   const now = nowIso();
+  // Goals added directly by the user (dashboard/phone/team goal composer) survive submit_plan.
+  // A plan goal with the same title reuses that user goal instead of duplicating it.
+  const existingGoals = await store.listGoals(project.id);
+  const userGoals = existingGoals.filter((g) => g.source === "user");
+  const goals: Goal[] = userGoals.map((g, i) => ({ ...g, position: i }));
+  let nextGoalPosition = goals.length;
   const keyToGoalId = new Map<string, string>();
-  const goals: Goal[] = [];
+  const usedUserGoalIds = new Set<string>();
   for (const g of plan.goals) {
     const key = g.key.trim().toLowerCase();
     if (keyToGoalId.has(key)) {
       throw new OpsError(400, `Invalid plan: duplicate goal key "${g.key}".`);
+    }
+    const match = goals.find(
+      (x) =>
+        x.source === "user" &&
+        !usedUserGoalIds.has(x.id) &&
+        x.title.trim().toLowerCase() === g.title.trim().toLowerCase(),
+    );
+    if (match) {
+      usedUserGoalIds.add(match.id);
+      if (!match.description && g.description.trim()) match.description = g.description.trim();
+      keyToGoalId.set(key, match.id);
+      continue;
     }
     const id = uid("goal");
     keyToGoalId.set(key, id);
@@ -46,7 +64,8 @@ export async function submitPlan(
       title: g.title.trim(),
       description: g.description.trim(),
       weight: 1,
-      position: goals.length,
+      position: nextGoalPosition++,
+      source: "plan",
       createdAt: now,
     });
   }

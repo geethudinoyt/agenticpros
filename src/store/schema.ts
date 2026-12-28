@@ -137,6 +137,24 @@ const MESSAGE_REPLY_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_message_replies_message ON agent_message_replies(message_id, created_at)`,
 ];
 
+const TEAM_STATEMENTS: string[] = [
+  `ALTER TABLE goals ADD COLUMN source TEXT NOT NULL DEFAULT 'plan'`,
+  `CREATE TABLE IF NOT EXISTS project_team_settings (
+    project_id TEXT PRIMARY KEY,
+    team_mode INTEGER NOT NULL DEFAULT 0,
+    coordinator_session_id TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS project_team_members (
+    project_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, session_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_team_members_project ON project_team_members(project_id)`,
+];
+
 export const MIGRATIONS: Migration[] = [
   { version: "0001", name: "initial", statements: INITIAL_STATEMENTS },
   {
@@ -158,6 +176,11 @@ export const MIGRATIONS: Migration[] = [
     version: "0005",
     name: "agent_message_replies",
     statements: MESSAGE_REPLY_STATEMENTS,
+  },
+  {
+    version: "0006",
+    name: "project_teams",
+    statements: TEAM_STATEMENTS,
   },
 ];
 
@@ -181,6 +204,7 @@ export const SCHEMA_STATEMENTS: string[] = [
   ),
   ...MESSAGE_STATEMENTS,
   ...MESSAGE_REPLY_STATEMENTS,
+  ...TEAM_STATEMENTS,
 ];
 
 export const SCHEMA_SQL = SCHEMA_STATEMENTS.map((s) => `${s};`).join("\n\n");

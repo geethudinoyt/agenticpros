@@ -1,5 +1,6 @@
 import type {
   ActivityPage,
+  AddGoalResponse,
   AgentMessageView,
   Decision,
   LocalSessionInfo,
@@ -8,6 +9,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
   SearchResults,
+  TeamView,
   WorkspaceOverview,
 } from "./types";
 
@@ -161,6 +163,41 @@ export const api = {
 
   sendPrompt: (token: string, input: { body: string; project?: string | null; sessionId?: string | null }) =>
     request<{ message: AgentMessageView }>(token, "/api/messages", { method: "POST", body: input }),
+
+  teamAssign: (token: string, slug: string, sessionId: string, role?: string) =>
+    request<{ team: TeamView }>(token, `/api/projects/${encodeURIComponent(slug)}/team/assign`, {
+      method: "POST",
+      body: { sessionId, role },
+    }),
+
+  teamRemove: (token: string, slug: string, sessionId: string) =>
+    request<{ team: TeamView }>(token, `/api/projects/${encodeURIComponent(slug)}/team/remove`, {
+      method: "POST",
+      body: { sessionId },
+    }),
+
+  teamGather: (token: string, slug: string, onlyUnassigned = false) =>
+    request<{ team: TeamView; added: number; sessionIds: string[] }>(
+      token,
+      `/api/projects/${encodeURIComponent(slug)}/team/gather`,
+      { method: "POST", body: { onlyUnassigned } },
+    ),
+
+  teamMode: (token: string, slug: string, teamMode: boolean, coordinatorSessionId?: string | null) =>
+    request<{ team: TeamView }>(token, `/api/projects/${encodeURIComponent(slug)}/team/mode`, {
+      method: "POST",
+      body: { teamMode, ...(coordinatorSessionId !== undefined ? { coordinatorSessionId } : {}) },
+    }),
+
+  addGoal: (
+    token: string,
+    slug: string,
+    input: { title: string; description?: string; swarm?: boolean; coordinatorSessionId?: string | null },
+  ) =>
+    request<AddGoalResponse>(token, `/api/projects/${encodeURIComponent(slug)}/goals`, {
+      method: "POST",
+      body: input,
+    }),
 
   createProject: (
     token: string,
