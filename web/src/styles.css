@@ -6997,3 +6997,105 @@ textarea.input {
   font-size: 11px;
   font-weight: 550;
 }
+
+/* ------------------------------ graph zoom / pan --------------------------- */
+
+.completion-chart {
+  outline: none;
+  border-radius: 10px;
+}
+.completion-chart:focus-visible {
+  box-shadow: 0 0 0 2px rgba(165, 180, 255, 0.45);
+}
+.completion-chart-svg {
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.completion-chart.is-zoomed .completion-chart-svg {
+  cursor: grab;
+}
+.completion-chart.is-dragging .completion-chart-svg {
+  cursor: grabbing;
+}
+.chart-tools {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 8px;
+  border: 1px solid #242a33;
+  background: rgba(15, 17, 21, 0.88);
+  backdrop-filter: blur(4px);
+  opacity: 0.94;
+}
+.chart-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #aab2be;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.chart-tool-btn:hover:not(:disabled) {
+  background: #1d222b;
+  border-color: #2f3644;
+  color: #eef1ff;
+}
+.chart-tool-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.chart-tool-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+.chart-tool-reset {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0 7px;
+  color: #9aa7f5;
+}
+.chart-zoom-badge {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b9c4ff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chart-zoom-hint {
+  position: absolute;
+  top: 2px;
+  left: 42px;
+  z-index: 4;
+  font-size: 9.5px;
+  color: #5b636e;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: color 0.15s ease;
+}
+.completion-chart:hover .chart-zoom-hint,
+.completion-chart.is-zoomed .chart-zoom-hint {
+  color: #818996;
+}
+@media (max-width: 600px) {
+  .chart-zoom-hint {
+    display: none;
+  }
+}

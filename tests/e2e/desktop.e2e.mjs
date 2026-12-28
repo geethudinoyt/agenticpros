@@ -209,6 +209,67 @@ try {
     fail(`overview visuals missing: ${JSON.stringify(R.visuals)}`);
   }
 
+  // flow 1a2 · graph zoom: wheel zoom, zoom buttons, drag pan, double-click, keyboard + reset
+  const gChart = page.locator(".completion-chart").first();
+  await gChart.waitFor({ state: "visible", timeout: 8000 });
+  await gChart.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelector(".completion-chart .chart-line"), null, { timeout: 8000 });
+  await page.waitForTimeout(800);
+  const gBox = await gChart.boundingBox();
+  if (!gBox) fail("chart bounding box missing");
+  const zoomLevel = () => gChart.evaluate((el) => Number(el.dataset.zoomLevel || "1"));
+  const zoomedFlag = () => gChart.evaluate((el) => el.dataset.zoomed);
+  if ((await zoomedFlag()) !== "false") fail("chart starts zoomed");
+  await page.mouse.move(gBox.x + gBox.width * 0.6, gBox.y + gBox.height * 0.5);
+  await page.mouse.wheel(0, -320);
+  await page.waitForFunction(() => Number(document.querySelector(".completion-chart")?.dataset.zoomLevel || "1") > 1.15, null, { timeout: 5000 });
+  const wheelLevel = await zoomLevel();
+  const badge = (await gChart.locator(".chart-zoom-badge").innerText()).trim();
+  const hint = (await gChart.locator(".chart-zoom-hint").innerText()).trim();
+  await gChart.locator('button[aria-label="Zoom in graph"]').click();
+  await page.waitForFunction((prev) => Number(document.querySelector(".completion-chart")?.dataset.zoomLevel || "1") > prev + 0.1, wheelLevel, { timeout: 5000 });
+  const buttonLevel = await zoomLevel();
+  const beforePan = await gChart.evaluate((el) => Number(el.dataset.viewStart));
+  await page.mouse.move(gBox.x + gBox.width * 0.65, gBox.y + gBox.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(gBox.x + gBox.width * 0.35, gBox.y + gBox.height * 0.5, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForFunction((prev) => Number(document.querySelector(".completion-chart")?.dataset.viewStart) > prev + 1000, beforePan, { timeout: 5000 });
+  const afterPan = await gChart.evaluate((el) => Number(el.dataset.viewStart));
+  const ticksWhileZoomed = (await gChart.locator(".chart-tick").allTextContents()).filter((t) => !t.endsWith("%"));
+  await gChart.locator('button[aria-label="Zoom out graph"]').click();
+  await page.waitForFunction((prev) => Number(document.querySelector(".completion-chart")?.dataset.zoomLevel || "1") < prev - 0.05, buttonLevel, { timeout: 5000 });
+  const outLevel = await zoomLevel();
+  await gChart.locator('button[aria-label="Reset graph zoom"]').click();
+  await page.waitForFunction(() => document.querySelector(".completion-chart")?.dataset.zoomed === "false", null, { timeout: 5000 });
+  const resetLevel = await zoomLevel();
+  await page.mouse.dblclick(gBox.x + gBox.width * 0.5, gBox.y + gBox.height * 0.5);
+  await page.waitForFunction(() => document.querySelector(".completion-chart")?.dataset.zoomed === "true", null, { timeout: 5000 });
+  const dblLevel = await zoomLevel();
+  await gChart.locator('button[aria-label="Reset graph zoom"]').click();
+  await page.waitForFunction(() => document.querySelector(".completion-chart")?.dataset.zoomed === "false", null, { timeout: 5000 });
+  await gChart.focus();
+  await page.keyboard.press("+");
+  await page.waitForFunction(() => document.querySelector(".completion-chart")?.dataset.zoomed === "true", null, { timeout: 5000 });
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("0");
+  await page.waitForFunction(() => document.querySelector(".completion-chart")?.dataset.zoomed === "false", null, { timeout: 5000 });
+  R.chartZoom = {
+    wheelLevel: Number(wheelLevel.toFixed(2)),
+    badge,
+    zoomInLevel: Number(buttonLevel.toFixed(2)),
+    panned: afterPan > beforePan,
+    zoomOutLevel: Number(outLevel.toFixed(2)),
+    resetLevel,
+    doubleClickLevel: dblLevel,
+    keyboardWorks: true,
+    hint,
+    ticksWhileZoomed,
+  };
+  if (!(buttonLevel > wheelLevel && outLevel < buttonLevel && resetLevel === 1 && dblLevel > 1 && hint.length > 5)) {
+    fail(`chart zoom broken: ${JSON.stringify(R.chartZoom)}`);
+  }
+
   // flow 1b · command palette (Ctrl K): search, open project, close
   await page.keyboard.press("Control+k");
   await page.waitForSelector(".palette", { timeout: 5000 });

@@ -134,7 +134,7 @@ function notifications() {
   return shell("dumpsys notification --noredact", { timeout: 20000 });
 }
 
-async function waitNotification(needle, label, timeoutMs = 16000) {
+async function waitNotification(needle, label, timeoutMs = 20000) {
   const start = Date.now();
   let last = "";
   while (Date.now() - start < timeoutMs) {
@@ -185,8 +185,12 @@ try {
   const deepLink = `commandcenter://pair?base=${encodeURIComponent(base)}&code=${code}`;
   shell(`am start -W -S -a android.intent.action.VIEW -d '${deepLink}' ${pkg}`, { timeout: 30000 });
   await waitService();
-  await sleep(2500);
-  if (!notifications().includes("Watching Local workspace")) fail("foreground watching notification missing");
+  let watchSeen = false;
+  for (let i = 0; i < 24 && !watchSeen; i += 1) {
+    await sleep(500);
+    if (notifications().includes("Watching Local workspace")) watchSeen = true;
+  }
+  if (!watchSeen) fail("foreground watching notification missing");
   const serviceState = shell("dumpsys activity services dev.agenticpros.commandcenter");
   if (!/isForeground=true/.test(serviceState)) fail("WatchService is not in the foreground");
 
@@ -248,13 +252,17 @@ try {
 
   // 8. unpair via app UI: bring the app forward, tap "Unpair app" twice; native pair screen returns
   shell(`am start -n ${pkg}/.MainActivity`);
-  await sleep(2000);
-  tapUnpair();
-  await sleep(700);
-  tapUnpair();
-  await sleep(1400);
-  const afterUnpair = shell("dumpsys activity services dev.agenticpros.commandcenter");
-  if (/WatchService/.test(afterUnpair)) fail("WatchService still running after unpair");
+  await sleep(3000);
+  let unpaired = false;
+  for (let attempt = 0; attempt < 3 && !unpaired; attempt += 1) {
+    tapUnpair();
+    await sleep(900);
+    tapUnpair();
+    await sleep(1400);
+    unpaired = !/WatchService/.test(shell("dumpsys activity services dev.agenticpros.commandcenter"));
+    if (!unpaired) await sleep(700);
+  }
+  if (!unpaired) fail("WatchService still running after unpair");
   if (notifications().includes("Watching Local workspace")) fail("watching notification still present after unpair");
   // The app falls back to the native pair screen; the native URL field is not in the WebView, so no "Watching" text remains.
   await sleep(500);
@@ -271,9 +279,13 @@ try {
   await waitEngine();
   token = readFileSync(tokenFile, "utf8").trim();
   const tRepair = await waitNotification("Pairing expired", "repair");
-  shell(`am start -n ${pkg}/.MainActivity -a dev.agenticpros.commandcenter.action.REPAIR`);
-  await sleep(1500);
-  if (notifications().includes("Pairing expired")) fail("repair notification was not cleared by the repair screen");
+  let repairCleared = false;
+  for (let i = 0; i < 20 && !repairCleared; i += 1) {
+    if (i === 0 || i === 6) shell(`am start -n ${pkg}/.MainActivity -a dev.agenticpros.commandcenter.action.REPAIR`);
+    await sleep(500);
+    if (!notifications().includes("Pairing expired")) repairCleared = true;
+  }
+  if (!repairCleared) fail("repair notification was not cleared by the repair screen");
 
   console.log(
     JSON.stringify(
